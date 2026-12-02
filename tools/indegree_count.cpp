@@ -1,6 +1,6 @@
 // indegree_count: global in-degree of every node of a fixed-degree graph file (streaming, parallel) -> n x u32 file.
 // Build: g++ -O3 -march=native -fopenmp -std=c++17 -o indegree_count tools/indegree_count.cpp
-// Usage: indegree_count graph.ssg_graph out.indeg [cap]
+// Usage: indegree_count graph.spg_graph out.indeg [cap]
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -13,7 +13,7 @@
 #include <unistd.h>
 #include <omp.h>
 int main(int argc, char** argv) {
-    if (argc < 3) { std::fprintf(stderr, "usage: %s graph.ssg_graph out.indeg [cap]\n", argv[0]); return 2; }
+    if (argc < 3) { std::fprintf(stderr, "usage: %s graph.spg_graph out.indeg [cap]\n", argv[0]); return 2; }
     int fd = ::open(argv[1], O_RDONLY); struct stat st; fstat(fd, &st);
     const uint8_t* g = static_cast<const uint8_t*>(mmap(nullptr, st.st_size, PROT_READ, MAP_SHARED, fd, 0));
     uint32_t n, R; std::memcpy(&n, g, 4); std::memcpy(&R, g + 4, 4);

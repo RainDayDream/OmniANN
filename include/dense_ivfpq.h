@@ -19,7 +19,7 @@
 #include <type_traits>
 #include <unistd.h>
 
-namespace ksg {
+namespace omniann {
 
 // index.  It is neither a graph nor ground truth; exact refine/rerank still
 // read the base vecbin.  Header provenance is intentionally limited to source
@@ -216,4 +216,4 @@ private:
     const uint8_t* codes_ = nullptr;
 };
 
-} // namespace ksg
+} // namespace omniann

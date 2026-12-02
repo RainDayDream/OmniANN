@@ -1,5 +1,5 @@
 #pragma once
-// Co-located SSG: each node record holds the node's exact vector AND its neighbour list, so expanding a node
+// Co-located SPG: each node record holds the node's exact vector AND its neighbour list, so expanding a node
 // costs exactly one 4 KB page and yields the node's exact distance for free (DiskANN-style layout).
 //   sector 0 : header [u32 n][u32 R][u32 rec_len][u32 per_sector][u32 dim][u32 vbytes (0/1 = uint8, 2 = fp16)]
 //   sector 1+: records packed per_sector per 4 KB sector: [vec dim*vbytes bytes][u32 count][u32 ids x R][u32 orig id]?, zero padded
@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace ksg {
+namespace omniann {
 
 class ColoGraph {
 public:
@@ -60,4 +60,4 @@ private:
     uint32_t n_ = 0, R_ = 0, rec_len_ = 0, per_sector_ = 0, dim_ = 0, vb_ = 1, vbytes_ = 0; bool has_orig_ = false;
 };
 
-}  // namespace ksg
+}  // namespace omniann

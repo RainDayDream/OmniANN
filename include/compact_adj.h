@@ -1,8 +1,8 @@
 #pragma once
-// Compressed, heap-resident KSG adjacency (low-memory variant, --mem-graph-compact): every neighbour list is sorted and stored as varints
+// Compressed, heap-resident SUG adjacency (low-memory variant, --mem-graph-compact): every neighbour list is sorted and stored as varints
 // (first: zigzag(id0 - node), then id_k - id_{k-1} - 1). Node -> byte offset is two-level: a u64 base per block of B nodes plus a u16
 // offset of each node inside its block (B is the largest power of two <= 64 whose block spans all fit in 16 bits; chosen by the builder).
-// File: [u32 n][u32 B][u32 magic 'KSGC'][u32 0][u64 stream bytes] base u64[n/B + 1], rel u16[n + 1], stream bytes.
+// File: [u32 n][u32 B][u32 magic 0x4347534B][u32 0][u64 stream bytes] base u64[n/B + 1], rel u16[n + 1], stream bytes.
 // Memory: stream + 8 n / B + 2 n bytes, read into heap memory (no mmap: counted as anonymous memory, nothing for the kernel to reclaim).
 #include <cstdint>
 #include <cstdio>
@@ -13,16 +13,16 @@
 #include <unistd.h>
 #include <vector>
 
-namespace ksg {
+namespace omniann {
 
 class CompactAdj {
 public:
-    static constexpr uint32_t kMagic = 0x4347534B;   // "KSGC"
+    static constexpr uint32_t kMagic = 0x4347534B;   // legacy format tag
     explicit CompactAdj(const std::string& path) {
         FILE* f = std::fopen(path.c_str(), "rb");
-        if (!f) throw std::runtime_error("cannot open compact KSG: " + path);
+        if (!f) throw std::runtime_error("cannot open compact SUG: " + path);
         uint32_t h[4]; uint64_t sb;
-        if (std::fread(h, 4, 4, f) != 4 || std::fread(&sb, 8, 1, f) != 1 || h[2] != kMagic) throw std::runtime_error("bad compact KSG header");
+        if (std::fread(h, 4, 4, f) != 4 || std::fread(&sb, 8, 1, f) != 1 || h[2] != kMagic) throw std::runtime_error("bad compact SUG header");
         n_ = h[0]; B_ = h[1];
         base_.resize(n_ / B_ + 1); rel_.resize(size_t(n_) + 1); s_.resize(sb);
         read(f, base_.data(), base_.size() * 8); read(f, rel_.data(), rel_.size() * 2); read(f, s_.data(), sb);
@@ -51,10 +51,10 @@ public:
 private:
     static void read(FILE* f, void* dst, size_t bytes) {
         const size_t CH = size_t(1) << 26; char* d = static_cast<char*>(dst);
-        for (size_t o = 0; o < bytes; o += CH) { const size_t c = std::min(CH, bytes - o); if (std::fread(d + o, 1, c, f) != c) throw std::runtime_error("short compact KSG file"); }
+        for (size_t o = 0; o < bytes; o += CH) { const size_t c = std::min(CH, bytes - o); if (std::fread(d + o, 1, c, f) != c) throw std::runtime_error("short compact SUG file"); }
     }
     uint32_t n_ = 0, B_ = 1;
     std::vector<uint64_t> base_; std::vector<uint16_t> rel_; std::vector<uint8_t> s_;
 };
 
-}  // namespace ksg
+}  // namespace omniann

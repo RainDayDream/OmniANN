@@ -1,11 +1,11 @@
-// pack_sectors: page-locality ordering for the co-located SSG. Groups each node with its nearest still-unplaced neighbours so that
+// pack_sectors: page-locality ordering for the co-located SPG. Groups each node with its nearest still-unplaced neighbours so that
 // one 4 KB sector (P records) holds mutual near neighbours; reading a sector then serves several useful nodes at once.
 // Greedy: for every seed (in id order) that is not placed yet: take the seed, then its unplaced out-neighbours in stored order
 // (nearest first), then unplaced 2-hop neighbours, until the sector is full. Groups that stay smaller than P are collected and
 // packed together at the end (no locality there).
 // Output: new2old (u32 x n, sector-major) and old2new (u32 x n).
 // Build: g++ -O3 -march=native -fopenmp -std=c++17 -o pack_sectors tools/pack_sectors.cpp
-// Usage: pack_sectors graph.ssg_graph per_sector out_prefix [min_group] [mode] [refine_rounds] [base.bin]
+// Usage: pack_sectors graph.spg_graph per_sector out_prefix [min_group] [mode] [refine_rounds] [base.bin]
 //   mode 1 = nearest-first greedy, 2 = connectivity greedy, 4 = spatial kNN greedy (needs base.bin: approximate 16-NN of every
 //   node from its 2-hop graph neighbourhood by exact distance, then seed + its unplaced nearest points fill the sector); refine_rounds > 0 then improves the layout by pairwise swaps:
 //   objective = number of same-page pairs (x, y) with y among the first KW out-neighbours of x (either direction); a node v on
@@ -24,7 +24,7 @@
 #include <vector>
 #include <omp.h>
 int main(int argc, char** argv) {
-    if (argc < 4) { std::fprintf(stderr, "usage: %s graph.ssg_graph per_sector out_prefix [min_group]\n", argv[0]); return 2; }
+    if (argc < 4) { std::fprintf(stderr, "usage: %s graph.spg_graph per_sector out_prefix [min_group]\n", argv[0]); return 2; }
     int fd = ::open(argv[1], O_RDONLY); struct stat st; fstat(fd, &st);
     const uint8_t* g = static_cast<const uint8_t*>(mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0));
     uint32_t n, R; std::memcpy(&n, g, 4); std::memcpy(&R, g + 4, 4);

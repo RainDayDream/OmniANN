@@ -2,7 +2,7 @@
 // For every node p with in-degree < T, try its nearest out-neighbours s (p's neighbours are near p, so s->p is a short edge):
 // put p into one of s's tail slots (slot index >= protect) that currently points to a node whose in-degree is still > T_donor.
 // Build: g++ -O3 -march=native -fopenmp -std=c++17 -o boost_indegree tools/boost_indegree.cpp
-// Usage: boost_indegree --base b.bin --in g.ssg_graph --out o.ssg_graph [--T 64] [--donor 72] [--src 48] [--protect 16]
+// Usage: boost_indegree --base b.bin --in g.spg_graph --out o.spg_graph [--T 64] [--donor 72] [--src 48] [--protect 16]
 //                       [--float 1] [--hop2 K: also try the out-neighbours of p's first K out-neighbours as sources, nearest first]
 //                       [--passes P: repeat over the nodes still below T] [--batch B: gather sources of B nodes in parallel]   (defaults: uint8, hop2 0, passes 1 = original behaviour)
 #include <algorithm>
@@ -20,7 +20,7 @@
 #include <unistd.h>
 #include <vector>
 #include <omp.h>
-#include "../include/ssg_search_core.h"
+#include "../include/spg_search_core.h"
 
 static void indeg_stats(const char* tag, const Graph& G, const std::vector<uint32_t>& ind) {
     std::vector<uint32_t> v(ind); std::sort(v.begin(), v.end());

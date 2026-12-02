@@ -1,11 +1,11 @@
-// build_ssg_shard: build the SSG neighbour lists of ONE shard (members = primary + halo) and write the lists of its primary nodes
+// build_spg_shard: build the SPG neighbour lists of ONE shard (members = primary + halo) and write the lists of its primary nodes
 // into the global fixed-degree graph file (records at their global ids; global neighbour ids).
-// Steps: gather member vectors -> initial graph = old global SSG restricted to the shard -> one search-based round (Vamana-style) ->
+// Steps: gather member vectors -> initial graph = old global SPG restricted to the shard -> one search-based round (Vamana-style) ->
 //        write primary records. Run once per shard; the output file is created on first use.
-// Build: g++ -O3 -march=native -fopenmp -std=c++17 -o build_ssg_shard tools/build_ssg_shard.cpp
-// Usage: build_ssg_shard --base b.bin --old old.ssg_graph|random --ids shardK.ids --prim shardK.prim --out global.ssg_graph [--R 96] [--Lc 64] [--C 512] [--alpha 1.2] [--rounds n]
+// Build: g++ -O3 -march=native -fopenmp -std=c++17 -o build_spg_shard tools/build_spg_shard.cpp
+// Usage: build_spg_shard --base b.bin --old old.spg_graph|random --ids shardK.ids --prim shardK.prim --out global.spg_graph [--R 96] [--Lc 64] [--C 512] [--alpha 1.2] [--rounds n]
 //   --old random: no previous graph; start from a random R=32 graph inside the shard and refine for --rounds rounds (default 2).
-#include "../include/ssg_search_core.h"
+#include "../include/spg_search_core.h"
 
 int main(int argc, char** argv) {
     std::string base, old, idsf, primf, out; Opt o; o.rounds = 1; o.backlink = false;
@@ -29,7 +29,7 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> g2l(nG, UINT32_MAX);
     #pragma omp parallel for schedule(static, 65536)
     for (uint32_t i = 0; i < m; ++i) g2l[ids[i]] = i;
-    Graph G(m, oR);   // initial graph: old SSG edges that stay inside the shard (or random edges)
+    Graph G(m, oR);   // initial graph: old SPG edges that stay inside the shard (or random edges)
     uint64_t kept = 0, total = 0;
     if (rnd) {
         #pragma omp parallel for schedule(static, 4096)

@@ -1,7 +1,7 @@
-// build_colocated: fixed-degree SSG file + base.bin -> co-located graph (vector + neighbours per record, see include/colo_graph.h).
+// build_colocated: fixed-degree SPG file + base.bin -> co-located graph (vector + neighbours per record, see include/colo_graph.h).
 // uint8 base: vector stored as is (d bytes); float32 base (any d): vector stored as fp16 (2d bytes), header field vbytes = 2.
 // Build: g++ -O3 -march=native -fopenmp -std=c++17 -o build_colocated tools/build_colocated.cpp
-// Usage: build_colocated base.bin graph.ssg_graph out.colo [perm_prefix]   (perm: record order new2old, neighbour ids rewritten via old2new)
+// Usage: build_colocated base.bin graph.spg_graph out.colo [perm_prefix]   (perm: record order new2old, neighbour ids rewritten via old2new)
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -22,7 +22,7 @@ static const uint8_t* map_ro(const char* path, size_t& bytes) {
     return static_cast<const uint8_t*>(m);
 }
 int main(int argc, char** argv) {
-    if (argc != 4 && argc != 5) { std::fprintf(stderr, "usage: %s base.bin graph.ssg_graph out.colo [perm_prefix]\n", argv[0]); return 2; }
+    if (argc != 4 && argc != 5) { std::fprintf(stderr, "usage: %s base.bin graph.spg_graph out.colo [perm_prefix]\n", argv[0]); return 2; }
     size_t bb, gb; const uint8_t* base = map_ro(argv[1], bb); const uint8_t* g = map_ro(argv[2], gb);
     uint32_t n, d, gn, R; std::memcpy(&n, base, 4); std::memcpy(&d, base + 4, 4); std::memcpy(&gn, g, 4); std::memcpy(&R, g + 4, 4);
     if (n != gn) { std::fprintf(stderr, "node count mismatch\n"); return 1; }

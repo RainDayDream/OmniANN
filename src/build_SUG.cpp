@@ -1,4 +1,4 @@
-// KNN graph into the first-layer KSG.  It is not a complete KSG builder: the
+// KNN graph into the first-layer SUG.  It is not a complete SUG builder: the
 // resulting variable-length graph is consumed later as --mem_graph by search.
 //
 #include <iostream>
@@ -21,8 +21,8 @@
 #include "utils.h"
 #include "union_find.h"
 
-struct KSGParams {
-    std::string pq_index_file, vec_file, data_type, log_file, ksg_file, ksg_init_file;
+struct SUGParams {
+    std::string pq_index_file, vec_file, data_type, log_file, sug_file, sug_init_file;
     std::string component_file;
     std::string connect_policy = "min_degree";
     int p_degree = 0;
@@ -31,13 +31,13 @@ struct KSGParams {
 };
 
 void print_usage() {
-    // g_logger->info("Usage: build_KSG --pq_index <pq_index_file> --vec_file <vec_file> --data_type <data_type> --p_degree <p_degree> [--indisk] [--log_file <log_file>] [--ksg_file <KSG_file>]");
-    std::cout << "Usage: build_KSG --ksg_init_file <ksg_init_file> --p_degree <p_degree>  | build_KSG [--pq_index <pq_index_file>] [--vec_file <vec_file>] [--data_type <data_type>] [--indisk] [--log_file <log_file>] [--ksg_file <KSG_file>]" << std::endl;
+    // g_logger->info("Usage: build_SUG --pq_index <pq_index_file> --vec_file <vec_file> --data_type <data_type> --p_degree <p_degree> [--indisk] [--log_file <log_file>] [--sug_file <SUG_file>]");
+    std::cout << "Usage: build_SUG --sug_init_file <sug_init_file> --p_degree <p_degree>  | build_SUG [--pq_index <pq_index_file>] [--vec_file <vec_file>] [--data_type <data_type>] [--indisk] [--log_file <log_file>] [--sug_file <SUG_file>]" << std::endl;
 }
 
-bool parse_args(int argc, char** argv, KSGParams& params) {
-    params.log_file = "./log/build_ksg.log";
-    params.ksg_file = "./index/ksg_graph.graph";
+bool parse_args(int argc, char** argv, SUGParams& params) {
+    params.log_file = "./log/build_sug.log";
+    params.sug_file = "./index/sug_graph.graph";
     params.indisk = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -46,8 +46,8 @@ bool parse_args(int argc, char** argv, KSGParams& params) {
         else if (arg == "--data_type" && i + 1 < argc) params.data_type = argv[++i];
         else if (arg == "--p_degree" && i + 1 < argc) params.p_degree = std::stoi(argv[++i]);
         else if (arg == "--log_file" && i + 1 < argc) params.log_file = argv[++i];
-        else if (arg == "--ksg_file" && i + 1 < argc) params.ksg_file = argv[++i];
-        else if (arg == "--ksg_init_file" && i + 1 < argc) params.ksg_init_file = argv[++i];
+        else if (arg == "--sug_file" && i + 1 < argc) params.sug_file = argv[++i];
+        else if (arg == "--sug_init_file" && i + 1 < argc) params.sug_init_file = argv[++i];
         else if ((arg == "--component_file" || arg == "--component-file") && i + 1 < argc) params.component_file = argv[++i];
         else if ((arg == "--connect_policy" || arg == "--connect-policy") && i + 1 < argc) params.connect_policy = argv[++i];
         else if ((arg == "--connect_anchor_count" || arg == "--connect-anchor-count") && i + 1 < argc) params.connect_anchor_count = std::stoi(argv[++i]);
@@ -56,7 +56,7 @@ bool parse_args(int argc, char** argv, KSGParams& params) {
     }
     if (params.p_degree <= 0)
         return false;
-    if( params.pq_index_file.empty() && params.ksg_init_file.empty() ) {
+    if( params.pq_index_file.empty() && params.sug_init_file.empty() ) {
         print_usage();
         return false;
     }
@@ -85,17 +85,17 @@ inline faiss::IndexIVFPQ* load_pq_index(const std::string& pq_index_file) {
 
 
 template<typename VecType>
-std::vector<std::vector<GID_Type>> build_ksg_neighbor_graph_indisk(
+std::vector<std::vector<GID_Type>> build_sug_neighbor_graph_indisk(
     const std::string& vec_file, faiss::IndexIVFPQ* pq_index, int p_degree) {
 
     auto start_time = std::chrono::steady_clock::now();
     VecMMapReader<VecType> vec_reader(vec_file);
     int n = vec_reader.num_vectors();
-    g_logger->info("Building KSG neighbor graph for {} nodes (p_degree={}, indisk={true})", n, p_degree);
-    std::vector<std::vector<GID_Type>> ksg_graph(n);
+    g_logger->info("Building SUG neighbor graph for {} nodes (p_degree={}, indisk={true})", n, p_degree);
+    std::vector<std::vector<GID_Type>> sug_graph(n);
     #pragma omp parallel for schedule(dynamic)
     for (int i = 0; i < n; ++i) {
-        if(i % (n/10) == 0) g_logger->info("[INDISK][build_KSG]Processing {}/{} nodes (indisk)", i, n);
+        if(i % (n/10) == 0) g_logger->info("[INDISK][build_SUG]Processing {}/{} nodes (indisk)", i, n);
         auto vec = vec_reader.read_vector(i);
         std::vector<float> flat_queries =  vec_to_float<VecType>(vec);
         int search_p_degree = p_degree + 1;
@@ -110,24 +110,24 @@ std::vector<std::vector<GID_Type>> build_ksg_neighbor_graph_indisk(
                 neighbors.push_back(id);
             // if ((int)neighbors.size() >= p_degree) break;
         }
-        ksg_graph[i] = std::move(neighbors);
+        sug_graph[i] = std::move(neighbors);
     }
     auto end_time = std::chrono::steady_clock::now();
-    g_logger->info("KSG get neighbors from ivfpq in {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
-    return ksg_graph;
+    g_logger->info("SUG get neighbors from ivfpq in {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
+    return sug_graph;
 }
 
 
 template<typename VecType>
-std::vector<std::vector<GID_Type>> build_ksg_neighbor_graph(
+std::vector<std::vector<GID_Type>> build_sug_neighbor_graph(
     const std::string& vec_file, faiss::IndexIVFPQ* pq_index, int p_degree, bool indisk) {
     
-    if(indisk) return build_ksg_neighbor_graph_indisk<VecType>(vec_file, pq_index, p_degree);
+    if(indisk) return build_sug_neighbor_graph_indisk<VecType>(vec_file, pq_index, p_degree);
     auto start_time = std::chrono::steady_clock::now();
     VecMMapReader<VecType> vec_reader(vec_file);
     int n = vec_reader.num_vectors();
-    g_logger->info("[INMEM]Building KSG neighbor graph for {} nodes (p_degree={}, indisk={false})", n, p_degree);
-    std::vector<std::vector<GID_Type>> ksg_graph(n);
+    g_logger->info("[INMEM]Building SUG neighbor graph for {} nodes (p_degree={}, indisk={false})", n, p_degree);
+    std::vector<std::vector<GID_Type>> sug_graph(n);
     auto all_vecs = vec_reader.read_all_vectors();
     auto flat_queries = flatten_to_float<VecType>(all_vecs);
     int search_p_degree = p_degree + 1;
@@ -143,12 +143,12 @@ std::vector<std::vector<GID_Type>> build_ksg_neighbor_graph(
                 neighbors.push_back(id);
             // if ((int)neighbors.size() >= p_degree) break;
         }
-        ksg_graph[gidx] = std::move(neighbors);
+        sug_graph[gidx] = std::move(neighbors);
         if(gidx % (n/10) == 0) g_logger->info("Processed {}/{} nodes (batch-search)", gidx, n);
     }
     auto end_time = std::chrono::steady_clock::now();
-    g_logger->info("KSG get neighbors from ivfpq in {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
-    return ksg_graph;
+    g_logger->info("SUG get neighbors from ivfpq in {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time).count());
+    return sug_graph;
 }
 
 
@@ -252,7 +252,7 @@ void save_component_file(const std::string& path,
     out.write(reinterpret_cast<const char*>(&component_count), sizeof(component_count));
     out.write(reinterpret_cast<const char*>(component.data()),
               static_cast<std::streamsize>(component.size() * sizeof(uint32_t)));
-    g_logger->info("Saved KSG pre-connect components to {} (nodes={}, components={})",
+    g_logger->info("Saved SUG pre-connect components to {} (nodes={}, components={})",
                    path, n, component_count);
 }
 
@@ -438,12 +438,12 @@ inline void connect_graph_with_op(){
 
 
 
-inline void save_ksg_to_file(const std::string& ksg_file, const std::vector<std::vector<GID_Type>>& graph) {
+inline void save_sug_to_file(const std::string& sug_file, const std::vector<std::vector<GID_Type>>& graph) {
     int max_degree = -1;
     size_t total_degree = 0;
     for(const auto& nbs : graph) total_degree +=  nbs.size();
-    g_logger->info("Saving KSG to {} (nodes={}, max_degree={},total_degree={})", ksg_file, graph.size(), max_degree,total_degree);
-    GraphMMapRW<GID_Type,GL_Type> writer(ksg_file, graph.size(), max_degree, GraphMMapRW<GID_Type,GL_Type>::Mode::ReadWrite, total_degree);
+    g_logger->info("Saving SUG to {} (nodes={}, max_degree={},total_degree={})", sug_file, graph.size(), max_degree,total_degree);
+    GraphMMapRW<GID_Type,GL_Type> writer(sug_file, graph.size(), max_degree, GraphMMapRW<GID_Type,GL_Type>::Mode::ReadWrite, total_degree);
     writer.save_graph(graph);
     writer.flush();
 }
@@ -514,37 +514,37 @@ void connect_graph_by_policy(std::vector<std::vector<GID_Type>>& graph,
 }
 
 template<typename T>
-std::vector<std::vector<GID_Type>> build_ksg_from_init(const KSGParams& params) {
-    g_logger->info("Loading KSG from init file: {}", params.ksg_init_file);
-    VecMMapReader<GID_Type> ksg_reader(params.ksg_init_file);
-    auto ksg_graph = ksg_reader.read_all_vectors();
-    for (auto& neighbors : ksg_graph) {
+std::vector<std::vector<GID_Type>> build_sug_from_init(const SUGParams& params) {
+    g_logger->info("Loading SUG from init file: {}", params.sug_init_file);
+    VecMMapReader<GID_Type> sug_reader(params.sug_init_file);
+    auto sug_graph = sug_reader.read_all_vectors();
+    for (auto& neighbors : sug_graph) {
         if (neighbors.size() > static_cast<size_t>(params.p_degree)) neighbors.resize(static_cast<size_t>(params.p_degree));
     }
-    make_undirected_op(ksg_graph);
-    auto comps = find_components(ksg_graph);
+    make_undirected_op(sug_graph);
+    auto comps = find_components(sug_graph);
     save_component_file(params.component_file, comps.component, static_cast<uint32_t>(comps.nodes.size()));
-    connect_graph_by_policy<T>(ksg_graph, params.connect_policy, params.vec_file, params.connect_anchor_count);
-    check_graph(ksg_graph);
-    return ksg_graph;
+    connect_graph_by_policy<T>(sug_graph, params.connect_policy, params.vec_file, params.connect_anchor_count);
+    check_graph(sug_graph);
+    return sug_graph;
 }
 
-void build_ksg_from_init_indisk(const std::string& ksg_init_file,
-                                 const std::string& ksg_file,
+void build_sug_from_init_indisk(const std::string& sug_init_file,
+                                 const std::string& sug_file,
                                  const std::string& component_file,
                                  const std::string& connect_policy,
                                  const std::string& vec_file,
                                  const std::string& data_type,
                                  int connect_anchor_count,
                                  int p_degree) {
-    // Canonical file-input path: ksg_init_file is the already-built KNN graph.
+    // Canonical file-input path: sug_init_file is the already-built KNN graph.
     // This function does not inspect its builder/parameter provenance; callers
-    // must bind that provenance outside the KSG binary format.
+    // must bind that provenance outside the SUG binary format.
     auto total_start = std::chrono::steady_clock::now();
 
     // Step 1: Load KNN from init file into single flat array (1 allocation, not 1B)
-    g_logger->info("[indisk] Opening KNN init file: {}", ksg_init_file);
-    VecMMapReader<GID_Type> knn_reader(ksg_init_file);
+    g_logger->info("[indisk] Opening KNN init file: {}", sug_init_file);
+    VecMMapReader<GID_Type> knn_reader(sug_init_file);
     size_t n = knn_reader.num_vectors();
     const int input_degree = static_cast<int>(knn_reader.dim());
     const int actual_p_degree = std::min(input_degree, p_degree);
@@ -567,7 +567,7 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
     g_logger->info("[indisk] KNN neighbor lists copied and sorted");
     // knn_reader will cleanup its mmap/flat buffer on destruction
 
-    // Step 2: Lock-free reverse edge collection (same pattern as make_ssg_undirected_limit_op)
+    // Step 2: Lock-free reverse edge collection (same pattern as make_spg_undirected_limit_op)
     g_logger->info("[indisk] Collecting missing reverse edges...");
     using Edge = std::pair<GID_Type, GID_Type>;  // (dst, src)
     int num_threads = omp_get_max_threads();
@@ -628,31 +628,31 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
         final_degree[i] = count;
     }
 
-    // Prefix sum for final KSG flat buffer
-    std::vector<size_t> ksg_offset(n + 1, 0);
-    size_t total_ksg_edges = 0;
+    // Prefix sum for final SUG flat buffer
+    std::vector<size_t> sug_offset(n + 1, 0);
+    size_t total_sug_edges = 0;
     for (size_t i = 0; i < n; ++i) {
-        ksg_offset[i] = total_ksg_edges;
-        total_ksg_edges += final_degree[i];
+        sug_offset[i] = total_sug_edges;
+        total_sug_edges += final_degree[i];
     }
-    ksg_offset[n] = total_ksg_edges;
-    double avg_deg = static_cast<double>(total_ksg_edges) / n;
-    g_logger->info("[indisk] Final KSG: {} nodes, {} edges, avg degree {:.2f}", n, total_ksg_edges, avg_deg);
+    sug_offset[n] = total_sug_edges;
+    double avg_deg = static_cast<double>(total_sug_edges) / n;
+    g_logger->info("[indisk] Final SUG: {} nodes, {} edges, avg degree {:.2f}", n, total_sug_edges, avg_deg);
 
-    // Step 4: Build final KSG flat buffer
-    std::vector<GID_Type> ksg_flat(total_ksg_edges);
+    // Step 4: Build final SUG flat buffer
+    std::vector<GID_Type> sug_flat(total_sug_edges);
     #pragma omp parallel for schedule(dynamic, 1024)
     for (size_t i = 0; i < n; ++i) {
-        size_t pos = ksg_offset[i];
+        size_t pos = sug_offset[i];
         GID_Type* my_knn = &knn_flat[i * actual_p_degree];
-        for (int j = 0; j < actual_p_degree; ++j) ksg_flat[pos++] = my_knn[j];
+        for (int j = 0; j < actual_p_degree; ++j) sug_flat[pos++] = my_knn[j];
         size_t r_start = rev_offset[i], r_end = rev_offset[i + 1];
         for (size_t k = r_start; k < r_end; ++k) {
             GID_Type src = all_rev_edges[k].second;
             if (!std::binary_search(my_knn, my_knn + actual_p_degree, src))
-                ksg_flat[pos++] = src;
+                sug_flat[pos++] = src;
         }
-        std::sort(&ksg_flat[ksg_offset[i]], &ksg_flat[ksg_offset[i] + final_degree[i]]);
+        std::sort(&sug_flat[sug_offset[i]], &sug_flat[sug_offset[i] + final_degree[i]]);
     }
 
     // Release early
@@ -660,10 +660,10 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
     all_rev_edges.clear(); all_rev_edges.shrink_to_fit();
     rev_offset.clear(); rev_offset.shrink_to_fit();
 
-    // Step 5: Save KSG in variable-length format (sequential write, ~44GB)
-    g_logger->info("[indisk] Writing KSG file...");
+    // Step 5: Save SUG in variable-length format (sequential write, ~44GB)
+    g_logger->info("[indisk] Writing SUG file...");
     {
-        std::ofstream ofs(ksg_file, std::ios::binary | std::ios::trunc);
+        std::ofstream ofs(sug_file, std::ios::binary | std::ios::trunc);
         uint32_t n32 = static_cast<uint32_t>(n);
         int32_t var_fmt = -1;
         ofs.write(reinterpret_cast<const char*>(&n32), sizeof(n32));
@@ -675,7 +675,7 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
             for (size_t i = base; i < end; ++i) {
                 uint32_t deg = final_degree[i];
                 ofs.write(reinterpret_cast<const char*>(&deg), sizeof(deg));
-                ofs.write(reinterpret_cast<const char*>(&ksg_flat[ksg_offset[i]]),
+                ofs.write(reinterpret_cast<const char*>(&sug_flat[sug_offset[i]]),
                           deg * sizeof(GID_Type));
             }
             if (n >= 10000000 && base % (n / 10) < chunk_nodes)
@@ -684,7 +684,7 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
         ofs.close();
     }
     auto write_end = std::chrono::steady_clock::now();
-    g_logger->info("[indisk] KSG file written in {} ms",
+    g_logger->info("[indisk] SUG file written in {} ms",
         std::chrono::duration_cast<std::chrono::milliseconds>(write_end - total_start).count());
 
     // Step 6: Verify connectivity with Parallel Union-Find
@@ -694,9 +694,9 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
         #pragma omp parallel for schedule(dynamic, 1024)
         for (size_t i = 0; i < n; ++i) {
             GID_Type u = static_cast<GID_Type>(i);
-            size_t start = ksg_offset[i], end = ksg_offset[i + 1];
+            size_t start = sug_offset[i], end = sug_offset[i + 1];
             for (size_t k = start; k < end; ++k) {
-                GID_Type v = ksg_flat[k];
+                GID_Type v = sug_flat[k];
                 if (v < n) uf.union_sets_atomic(u, v);
             }
         }
@@ -807,32 +807,32 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
             // Rebuild the flat graph so each bridge is physically inserted into
             // its owner's list. Recomputing offsets without this rebuild corrupts
             // every list after the first bridge endpoint.
-            std::vector<size_t> old_offset = std::move(ksg_offset);
-            std::vector<GID_Type> repaired_flat(ksg_flat.size() + bridge_list.size());
-            ksg_offset.resize(n + 1);
+            std::vector<size_t> old_offset = std::move(sug_offset);
+            std::vector<GID_Type> repaired_flat(sug_flat.size() + bridge_list.size());
+            sug_offset.resize(n + 1);
             size_t cur = 0, bridge_pos = 0;
             for (size_t i = 0; i < n; ++i) {
-                ksg_offset[i] = cur;
+                sug_offset[i] = cur;
                 const size_t old_begin = old_offset[i];
                 const size_t old_end = old_offset[i + 1];
-                std::copy(ksg_flat.begin() + old_begin, ksg_flat.begin() + old_end,
+                std::copy(sug_flat.begin() + old_begin, sug_flat.begin() + old_end,
                           repaired_flat.begin() + cur);
                 cur += old_end - old_begin;
                 while (bridge_pos < bridge_list.size() && bridge_list[bridge_pos].first == i) {
                     repaired_flat[cur++] = bridge_list[bridge_pos++].second;
                 }
-                final_degree[i] = static_cast<GL_Type>(cur - ksg_offset[i]);
-                std::sort(repaired_flat.begin() + ksg_offset[i], repaired_flat.begin() + cur);
+                final_degree[i] = static_cast<GL_Type>(cur - sug_offset[i]);
+                std::sort(repaired_flat.begin() + sug_offset[i], repaired_flat.begin() + cur);
             }
-            ksg_offset[n] = cur;
-            total_ksg_edges = cur;
+            sug_offset[n] = cur;
+            total_sug_edges = cur;
             repaired_flat.resize(cur);
-            ksg_flat.swap(repaired_flat);
+            sug_flat.swap(repaired_flat);
 
-            // Re-write KSG file with bridge edges
-            g_logger->info("[indisk] Re-writing KSG with {} bridge edges...", bridge_list.size());
+            // Re-write SUG file with bridge edges
+            g_logger->info("[indisk] Re-writing SUG with {} bridge edges...", bridge_list.size());
             {
-                std::ofstream ofs(ksg_file, std::ios::binary | std::ios::trunc);
+                std::ofstream ofs(sug_file, std::ios::binary | std::ios::trunc);
                 uint32_t n32 = static_cast<uint32_t>(n);
                 int32_t var_fmt = -1;
                 ofs.write(reinterpret_cast<const char*>(&n32), sizeof(n32));
@@ -843,7 +843,7 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
                     for (size_t i = base; i < end; ++i) {
                         uint32_t deg = final_degree[i];
                         ofs.write(reinterpret_cast<const char*>(&deg), sizeof(deg));
-                        ofs.write(reinterpret_cast<const char*>(&ksg_flat[ksg_offset[i]]),
+                        ofs.write(reinterpret_cast<const char*>(&sug_flat[sug_offset[i]]),
                                   deg * sizeof(GID_Type));
                     }
                 }
@@ -853,9 +853,9 @@ void build_ksg_from_init_indisk(const std::string& ksg_init_file,
     }
 
     auto total_end = std::chrono::steady_clock::now();
-    g_logger->info("[indisk] KSG built in {} ms",
+    g_logger->info("[indisk] SUG built in {} ms",
         std::chrono::duration_cast<std::chrono::milliseconds>(total_end - total_start).count());
-    g_logger->info("[indisk] KSG saved to {}", ksg_file);
+    g_logger->info("[indisk] SUG saved to {}", sug_file);
 }
 
 
@@ -916,14 +916,14 @@ inline void make_undirected_with_limit(std::vector<std::vector<GID_Type>>& graph
     }
 }
 
-std::vector<std::vector<GID_Type>> build_ksg_with_limit(const std::string& ksg_init_file, int max_degree) {
-    g_logger->info("Loading KSG from init file with degree limit {}: {}", max_degree, ksg_init_file);
-    VecMMapReader<GID_Type> ksg_reader(ksg_init_file);
-    auto ksg_graph = ksg_reader.read_all_vectors();
-    make_undirected_with_limit(ksg_graph,max_degree);
-    connect_graph_op(ksg_graph);
-    check_graph(ksg_graph);
-    return ksg_graph;
+std::vector<std::vector<GID_Type>> build_sug_with_limit(const std::string& sug_init_file, int max_degree) {
+    g_logger->info("Loading SUG from init file with degree limit {}: {}", max_degree, sug_init_file);
+    VecMMapReader<GID_Type> sug_reader(sug_init_file);
+    auto sug_graph = sug_reader.read_all_vectors();
+    make_undirected_with_limit(sug_graph,max_degree);
+    connect_graph_op(sug_graph);
+    check_graph(sug_graph);
+    return sug_graph;
 }
 
 template<typename T>
@@ -940,7 +940,7 @@ inline GID_Type find_closest_node(const std::vector<T>& center, const std::vecto
 
 // #TODO
 template<typename T>
-std::vector<std::vector<GID_Type>> build_sub_ksg(std::vector<std::vector<GID_Type>>& graph, const std::string vec_file){
+std::vector<std::vector<GID_Type>> build_sub_sug(std::vector<std::vector<GID_Type>>& graph, const std::string vec_file){
     std::vector<bool> visited(graph.size(), false);
     std::vector<std::vector<GID_Type>> components;
     for (size_t i = 0; i < graph.size(); ++i) {
@@ -964,7 +964,7 @@ std::vector<std::vector<GID_Type>> build_sub_ksg(std::vector<std::vector<GID_Typ
         }
     }
     int num_components = components.size();
-    g_logger->info("Found {} connected components in KSG", num_components);
+    g_logger->info("Found {} connected components in SUG", num_components);
     std::vector<GID_Type> centers;
     centers.reserve(num_components);
     VecMMapReader<T> vec_reader(vec_file);
@@ -1002,50 +1002,50 @@ std::vector<std::vector<GID_Type>> build_sub_ksg(std::vector<std::vector<GID_Typ
     }
 
     // #TODO
-    g_logger->info("Building sub-KSG (clique) from {} centers...", num_components);
-    std::vector<std::vector<GID_Type>> sub_ksg(num_components);
+    g_logger->info("Building sub-SUG (clique) from {} centers...", num_components);
+    std::vector<std::vector<GID_Type>> sub_sug(num_components);
     // for (int i = 0; i < num_components; ++i) {
-    //     sub_ksg[i].reserve(num_components - 1);
+    //     sub_sug[i].reserve(num_components - 1);
     //     for (int j = 0; j < num_components; ++j) {
     //         if (i == j) continue;
-    //         sub_ksg[i].push_back(j);
+    //         sub_sug[i].push_back(j);
     //     }
     // }
 
-    return sub_ksg;
+    return sub_sug;
 }
 
 int main(int argc, char** argv) {
 
-    KSGParams params;
+    SUGParams params;
     if (!parse_args(argc, argv, params)) {
         print_usage();
         return 1;
     }
     setup_logger(params.log_file);
-    // g_logger->info("Building KSG with parameters: pq_index_file={}, vec_file={}, data_type={}, p_degree={}, indisk={}, log_file={}, ksg_file={}",
-    //     params.pq_index_file, params.vec_file, params.data_type, params.p_degree, params.indisk, params.log_file, params.ksg_file);
+    // g_logger->info("Building SUG with parameters: pq_index_file={}, vec_file={}, data_type={}, p_degree={}, indisk={}, log_file={}, sug_file={}",
+    //     params.pq_index_file, params.vec_file, params.data_type, params.p_degree, params.indisk, params.log_file, params.sug_file);
     auto start = std::chrono::steady_clock::now();
-    if(std::filesystem::exists(params.ksg_init_file)) {
+    if(std::filesystem::exists(params.sug_init_file)) {
         if (params.indisk) {
-            g_logger->info("[indisk] Building KSG from init file with optimized indisk path");
-            build_ksg_from_init_indisk(params.ksg_init_file, params.ksg_file,
+            g_logger->info("[indisk] Building SUG from init file with optimized indisk path");
+            build_sug_from_init_indisk(params.sug_init_file, params.sug_file,
                                        params.component_file, params.connect_policy,
                                        params.vec_file, params.data_type,
                                        params.connect_anchor_count, params.p_degree);
             auto end = std::chrono::steady_clock::now();
-            g_logger->info("[indisk] KSG built from init file in {} ms",
+            g_logger->info("[indisk] SUG built from init file in {} ms",
                 std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count());
         } else {
-            g_logger->info("Loading KSG from init file: {}", params.ksg_init_file);
-            std::vector<std::vector<GID_Type>> ksg_graph;
-            if (params.data_type == "float") ksg_graph = build_ksg_from_init<float>(params);
-            else ksg_graph = build_ksg_from_init<uint8_t>(params);
-            save_ksg_to_file(params.ksg_file, ksg_graph);
+            g_logger->info("Loading SUG from init file: {}", params.sug_init_file);
+            std::vector<std::vector<GID_Type>> sug_graph;
+            if (params.data_type == "float") sug_graph = build_sug_from_init<float>(params);
+            else sug_graph = build_sug_from_init<uint8_t>(params);
+            save_sug_to_file(params.sug_file, sug_graph);
             auto end = std::chrono::steady_clock::now();
-            g_logger->info("KSG graph built from init file in {} ms",
+            g_logger->info("SUG graph built from init file in {} ms",
                 std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count());
-            g_logger->info("KSG graph saved to {}", params.ksg_file);
+            g_logger->info("SUG graph saved to {}", params.sug_file);
         }
         return 0;
     }
@@ -1054,30 +1054,30 @@ int main(int argc, char** argv) {
         return 1;
     }
     faiss::IndexIVFPQ* pq_index = load_pq_index(params.pq_index_file);
-    std::vector<std::vector<GID_Type>> ksg_graph;
+    std::vector<std::vector<GID_Type>> sug_graph;
     if (params.data_type == "float")
-        ksg_graph = build_ksg_neighbor_graph<float>(params.vec_file, pq_index, params.p_degree, params.indisk);
+        sug_graph = build_sug_neighbor_graph<float>(params.vec_file, pq_index, params.p_degree, params.indisk);
     else if (params.data_type == "uint8")
-        ksg_graph = build_ksg_neighbor_graph<uint8_t>(params.vec_file, pq_index, params.p_degree, params.indisk);
+        sug_graph = build_sug_neighbor_graph<uint8_t>(params.vec_file, pq_index, params.p_degree, params.indisk);
     else {
         g_logger->error("Unsupported data_type: only float/uint8 supported");
         throw std::runtime_error("Unsupported data_type: only float/uint8 supported");
     }
-    g_logger->info("KSG graph built with {} nodes", ksg_graph.size());
-    make_undirected(ksg_graph);
+    g_logger->info("SUG graph built with {} nodes", sug_graph.size());
+    make_undirected(sug_graph);
     {
-        auto comps = find_components(ksg_graph);
+        auto comps = find_components(sug_graph);
         save_component_file(params.component_file, comps.component, static_cast<uint32_t>(comps.nodes.size()));
     }
     if (params.data_type == "float")
-        connect_graph_by_policy<float>(ksg_graph, params.connect_policy, params.vec_file, params.connect_anchor_count);
+        connect_graph_by_policy<float>(sug_graph, params.connect_policy, params.vec_file, params.connect_anchor_count);
     else
-        connect_graph_by_policy<uint8_t>(ksg_graph, params.connect_policy, params.vec_file, params.connect_anchor_count);
-    check_graph(ksg_graph);
+        connect_graph_by_policy<uint8_t>(sug_graph, params.connect_policy, params.vec_file, params.connect_anchor_count);
+    check_graph(sug_graph);
     auto end = std::chrono::steady_clock::now();
-    g_logger->info("KSG graph built in {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count());
-    save_ksg_to_file(params.ksg_file, ksg_graph);
-    g_logger->info("KSG graph saved to {}", params.ksg_file);
+    g_logger->info("SUG graph built in {} ms", std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count());
+    save_sug_to_file(params.sug_file, sug_graph);
+    g_logger->info("SUG graph saved to {}", params.sug_file);
     delete pq_index;
     return 0;
 }

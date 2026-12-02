@@ -1,9 +1,9 @@
-// build_ksg_compact: variable-degree KSG/KSG graph ([u32 n][u32 -1] then per node [u32 count][u32 ids]) -> compressed adjacency
+// build_sug_compact: variable-degree SUG/SUG graph ([u32 n][u32 -1] then per node [u32 count][u32 ids]) -> compressed adjacency
 // (include/compact_adj.h). Lists are sorted (search order inside a list does not matter: every neighbour is scored and pushed).
-// Build: g++ -O3 -march=native -fopenmp -std=c++17 -Iinclude -o build_ksg_compact tools/build_ksg_compact.cpp
-// Usage: build_ksg_compact in.graph out.ksgc [max_degree base.bin(uint8) new2old]
+// Build: g++ -O3 -march=native -fopenmp -std=c++17 -Iinclude -o build_sug_compact tools/build_sug_compact.cpp
+// Usage: build_sug_compact in.graph out.sugc [max_degree base.bin(uint8) new2old]
 //   with max_degree: keep only the max_degree nearest neighbours of every node (exact L2 on the uint8 base; graph ids are layout ids,
-//   mapped to base rows through new2old) -> sparser KSG for low-memory budgets.
+//   mapped to base rows through new2old) -> sparser SUG for low-memory budgets.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -42,7 +42,7 @@ static size_t enc(uint32_t node, const uint32_t* ids, uint32_t c, uint8_t* out, 
     return k;
 }
 int main(int argc, char** argv) {
-    if (argc != 3 && argc != 6) { std::fprintf(stderr, "usage: %s in.graph out.ksgc [max_degree base.bin new2old]\n", argv[0]); return 2; }
+    if (argc != 3 && argc != 6) { std::fprintf(stderr, "usage: %s in.graph out.sugc [max_degree base.bin new2old]\n", argv[0]); return 2; }
     if (argc == 6) {
         g_k = std::atoi(argv[3]);
         int bf = ::open(argv[4], O_RDONLY); struct stat bs; fstat(bf, &bs);
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     FILE* f = std::fopen(argv[2], "wb"); const uint32_t h[4] = {n, B, 0x4347534B, 0}; const uint64_t sb = s.size();
     std::fwrite(h, 4, 4, f); std::fwrite(&sb, 8, 1, f); std::fwrite(base.data(), 8, base.size(), f); std::fwrite(rel.data(), 2, rel.size(), f);
     std::fwrite(s.data(), 1, s.size(), f); std::fclose(f);
-    std::fprintf(stderr, "build_ksg_compact: max_degree=%u n=%u edges_in=%llu (avg %.2f) B=%u stream=%.3f GB (%.2f B/edge) offsets=%.3f GB, total %.3f GB vs graph %.3f GB + offsets %.3f GB\n",
+    std::fprintf(stderr, "build_sug_compact: max_degree=%u n=%u edges_in=%llu (avg %.2f) B=%u stream=%.3f GB (%.2f B/edge) offsets=%.3f GB, total %.3f GB vs graph %.3f GB + offsets %.3f GB\n",
                  g_k, n, (unsigned long long)edges, double(edges) / n, B, sb / 1e9, double(sb) / edges, (base.size() * 8.0 + rel.size() * 2.0) / 1e9,
                  (sb + base.size() * 8.0 + rel.size() * 2.0) / 1e9, st.st_size / 1e9, (n + 1) * 8.0 / 1e9);
     return 0;

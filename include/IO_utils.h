@@ -441,7 +441,7 @@ private:
 // NL node0.neighbor_count, NID node0.neighbor0, NID node0.neighbor1, ..., NID node0.neighborN,
 // NL node1.neighbor_count, NID node1.neighbor0, ...]
 // Node -> adjacency offset index for variable-degree graphs: 64-bit base every 4096 nodes + 32-bit offset relative to it.
-// 4 B/node instead of 8 (1B-node KSG: 4 GB instead of 8 GB of RSS); values must be written in increasing index order via set().
+// 4 B/node instead of 8 (1B-node SUG: 4 GB instead of 8 GB of RSS); values must be written in increasing index order via set().
 class CompactOffsets {
 public:
     static constexpr size_t kShift = 12;
@@ -467,8 +467,8 @@ private:
 template<typename NID, typename NL>
 class GraphMMapRW {
 public:
-    // Header is [node_count, max_degree]. max_degree == -1 means KSG variable
-    // records; a non-negative degree means padded fixed SSG records. This
+    // Header is [node_count, max_degree]. max_degree == -1 means SUG variable
+    // records; a non-negative degree means padded fixed SPG records. This
     // format carries no builder/source provenance.
     struct NeighborView {
         const NID* data = nullptr;
@@ -643,8 +643,8 @@ public:
     }
     bool resident() const { return resident_; }
     // low-memory variant: serve neighbour lists from a compressed heap copy (include/compact_adj.h); no node offsets are needed
-    void set_compact(std::unique_ptr<ksg::CompactAdj> c) { compact_ = std::move(c); }
-    // KSG-on-SSD variant (--mem-graph-ssd): neighbour lists are read from the graph file with O_DIRECT pread on every access
+    void set_compact(std::unique_ptr<omniann::CompactAdj> c) { compact_ = std::move(c); }
+    // SUG-on-SSD variant (--mem-graph-ssd): neighbour lists are read from the graph file with O_DIRECT pread on every access
     // (the 4 KB pages that hold the list; no cache), only the node offsets stay in memory. Variable-degree graphs only.
     void set_ssd(const std::string& path) {
         if (max_degree_ != static_cast<NL>(-1) || node_offsets_.empty()) throw std::runtime_error("[set_ssd] needs a variable-degree graph with loaded offsets");
@@ -670,7 +670,7 @@ public:
         const char* p = static_cast<const char*>(buf) + (off - a);
         return NeighborView{reinterpret_cast<const NID*>(p + sizeof(NL)), static_cast<NL>(cnt)};
     }
-    const ksg::CompactAdj* compact() const { return compact_.get(); }
+    const omniann::CompactAdj* compact() const { return compact_.get(); }
 
     void discard_node_range(size_t begin, size_t end) const noexcept {
         if (resident_ || !mmap_ptr_ || begin >= end || max_degree_ < 0) return;
@@ -908,7 +908,7 @@ private:
     mutable CompactOffsets node_offsets_;
     mutable bool fixed_block_cache_enabled_ = false;
     bool resident_ = false;
-    std::unique_ptr<ksg::CompactAdj> compact_;
+    std::unique_ptr<omniann::CompactAdj> compact_;
     int ssd_fd_ = -1; mutable std::atomic<uint64_t> ssd_pages_{0}, ssd_reads_{0};
     mutable size_t fixed_block_cache_nodes_ = 0;
     mutable size_t fixed_block_cache_blocks_ = 0;

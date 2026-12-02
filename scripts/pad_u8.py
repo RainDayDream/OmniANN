@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Zero-pad a uint8 .bin file ([u32 n][u32 d] + n*d bytes) to d = 128 (KSG's uint8 path is specialised for 128 dimensions).
+# Zero-pad a uint8 .bin file ([u32 n][u32 d] + n*d bytes) to d = 128 (SUG's uint8 path is specialised for 128 dimensions).
 # L2 distances, and therefore the ground truth, are unchanged. Apply to both base.bin and query.bin.
 # Usage: pad_u8.py in.bin out.bin
 import sys

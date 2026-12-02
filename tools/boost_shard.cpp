@@ -6,8 +6,8 @@
 // that currently points to a node whose in-degree is still > donor.
 // Parallel within a shard (OMP threads; striped locks on source records).
 // Build: g++ -O3 -march=native -fopenmp -std=c++17 -o boost_shard tools/boost_shard.cpp
-// Usage: boost_shard --base b.bin --graph g.ssg_graph --indeg g.indeg --ids shardK.ids --prim shardK.prim [--T 80] [--donor 88] [--src 48] [--protect 16]
-#include "../include/ssg_search_core.h"
+// Usage: boost_shard --base b.bin --graph g.spg_graph --indeg g.indeg --ids shardK.ids --prim shardK.prim [--T 80] [--donor 88] [--src 48] [--protect 16]
+#include "../include/spg_search_core.h"
 
 int main(int argc, char** argv) {
     std::string base, graph, indeg, idsf, primf; uint32_t T = 80, donor = 88, nsrc = 48, protect = 16;

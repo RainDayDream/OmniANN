@@ -1,5 +1,5 @@
 #pragma once
-// Product-quantised sidecar (heap-resident) as a smaller replacement for the SQ codes in the KSG search (low-memory variant):
+// Product-quantised sidecar (heap-resident) as a smaller replacement for the SQ codes in the SUG search (low-memory variant):
 // M sub-quantisers of 256 centroids over d/M dimensions each, one byte per sub-quantiser (M bytes / vector), records in layout order.
 // File: [u32 n][u32 d][u32 M][u32 magic 'PQC1'][f32 bias] centroids f32[M][256][d/M], then n records of M codes.
 // distance(q, id) = sum_m LUT_m[c_m] - bias, LUT_m[k] = ||q_m - centroid_{m,k}||^2 computed once per query (prepare, per thread);
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace ksg {
+namespace omniann {
 
 class PQC {
 public:
@@ -65,4 +65,4 @@ private:
     std::vector<float> cent_; std::vector<uint8_t> codes_;
 };
 
-}  // namespace ksg
+}  // namespace omniann

@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace ksg {
+namespace omniann {
 
 class SQ4 {
 public:
@@ -121,4 +121,4 @@ private:
     uint8_t* map_ = nullptr; const uint8_t* codes_ = nullptr; size_t bytes_ = 0, hdr_ = 8; uint32_t n_ = 0, d_ = 0, extra_ = 0, rec_ = 64;
 };
 
-}  // namespace ksg
+}  // namespace omniann

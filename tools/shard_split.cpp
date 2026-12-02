@@ -1,9 +1,9 @@
-// shard_split: partition a uint8 base into P shards for the sharded SSG build.
-//   primary shard = nearest k-means centre (sample-trained); a node is also a member of shard X ("halo") when one of its KSG
+// shard_split: partition a uint8 base into P shards for the sharded SPG build.
+//   primary shard = nearest k-means centre (sample-trained); a node is also a member of shard X ("halo") when one of its SUG
 //   neighbours has primary shard X. Writes labels.u8 (primary label per node) and, per shard k, shard<k>.ids ([u32 m] + sorted global ids
 //   of all members) and shard<k>.prim (m bytes, 1 = primary member).
 // Build: g++ -O3 -march=native -fopenmp -std=c++17 -o shard_split tools/shard_split.cpp
-// Usage: shard_split base.bin ksg_graph.graph P out_dir
+// Usage: shard_split base.bin sug_graph.graph P out_dir
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -25,12 +25,12 @@ static const uint8_t* map_ro(const char* p, size_t& n) {
     if (m == MAP_FAILED) { std::perror("mmap"); std::exit(1); } madvise(m, n, MADV_RANDOM); return static_cast<const uint8_t*>(m);
 }
 int main(int argc, char** argv) {
-    if (argc < 5) { std::fprintf(stderr, "usage: shard_split base.bin ksg_graph.graph P out_dir\n"); return 2; }
-    size_t bb, pb; const uint8_t* base = map_ro(argv[1], bb); const uint8_t* ksg_graph = map_ro(argv[2], pb);
+    if (argc < 5) { std::fprintf(stderr, "usage: shard_split base.bin sug_graph.graph P out_dir\n"); return 2; }
+    size_t bb, pb; const uint8_t* base = map_ro(argv[1], bb); const uint8_t* sug_graph = map_ro(argv[2], pb);
     const uint32_t P = std::atoi(argv[3]); const std::string out = argv[4];
     uint32_t n, d; std::memcpy(&n, base, 4); std::memcpy(&d, base + 4, 4); const uint8_t* B = base + 8;
-    std::vector<uint64_t> off(size_t(n) + 1); { uint64_t o = 8; for (uint32_t i = 0; i < n; ++i) { off[i] = o; uint32_t c; std::memcpy(&c, ksg_graph + o, 4); o += 4 + 4ull * c; } off[n] = o; }
-    auto nbrs = [&](uint32_t i, const uint32_t*& p, uint32_t& c) { const uint32_t* r = reinterpret_cast<const uint32_t*>(ksg_graph + off[i]); c = r[0]; p = r + 1; };
+    std::vector<uint64_t> off(size_t(n) + 1); { uint64_t o = 8; for (uint32_t i = 0; i < n; ++i) { off[i] = o; uint32_t c; std::memcpy(&c, sug_graph + o, 4); o += 4 + 4ull * c; } off[n] = o; }
+    auto nbrs = [&](uint32_t i, const uint32_t*& p, uint32_t& c) { const uint32_t* r = reinterpret_cast<const uint32_t*>(sug_graph + off[i]); c = r[0]; p = r + 1; };
     std::mt19937_64 rng(7); const uint32_t NSMP = 2000000; std::vector<float> C(size_t(P) * d);
     for (uint32_t k = 0; k < P; ++k) { const uint64_t id = rng() % n; for (uint32_t j = 0; j < d; ++j) C[k * d + j] = B[id * d + j]; }
     for (int it = 0; it < 10; ++it) {

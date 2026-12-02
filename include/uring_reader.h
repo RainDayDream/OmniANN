@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include <vector>
 
-namespace ksg {
+namespace omniann {
 
 class UringReader {
 public:
@@ -133,4 +133,4 @@ private:
     unsigned sq_mask_ = 0, cq_mask_ = 0, slots_ = 0; io_uring_cqe* cqes_ = nullptr; uint8_t* bufs_ = nullptr;
 };
 
-}  // namespace ksg
+}  // namespace omniann

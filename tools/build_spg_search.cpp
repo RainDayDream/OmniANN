@@ -1,4 +1,4 @@
-// build_ssg_search: refine a fixed-degree graph with SEARCH-BASED candidate generation (Vamana-style), in memory.
+// build_spg_search: refine a fixed-degree graph with SEARCH-BASED candidate generation (Vamana-style), in memory.
 //   Each round, for every node p:
 //     1. greedy best-first search (list size Lc, exact distance) on the current graph, started from p's own best
 //        `entries` neighbours; every node whose distance was computed is a candidate;
@@ -6,11 +6,11 @@
 //     3. Vamana robust-prune(alpha) to degree R (+ optional fill with nearest remaining).
 //   Optional back-link pass: build the reverse graph of the result and re-prune with it.
 // Scale: needs base (uint8) + 2 graphs + per-thread visited arrays in RAM -> intended for <= ~30M points.
-// Build: g++ -O3 -march=native -fopenmp -std=c++17 -o build_ssg_search tools/build_ssg_search.cpp
-// Usage: build_ssg_search --base b.bin --init g.ssg_graph --out o.ssg_graph [--R 96] [--Lc 128] [--C 512] [--alpha 1.2]
+// Build: g++ -O3 -march=native -fopenmp -std=c++17 -o build_spg_search tools/build_spg_search.cpp
+// Usage: build_spg_search --base b.bin --init g.spg_graph --out o.spg_graph [--R 96] [--Lc 128] [--C 512] [--alpha 1.2]
 //                         [--rounds 2] [--entries 8] [--backlink 1] [--rev 32] [--fill 1] [--float 1]
 //   --float 1: float32 base of any dimension (DataF), otherwise uint8 d=128 (Data).
-#include "../include/ssg_search_core.h"
+#include "../include/spg_search_core.h"
 template <class DT> static int build(const DT& D, const std::string& init, const std::string& out, const Opt& o);
 
 int main(int argc, char** argv) {

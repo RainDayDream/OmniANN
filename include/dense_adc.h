@@ -18,7 +18,7 @@
 #endif
 #include "dense_ivfpq.h"
 
-namespace ksg {
+namespace omniann {
 
 class DenseADC {
 public:
@@ -150,4 +150,4 @@ private:
     std::unique_ptr<float[]> beta_;
 };
 
-}  // namespace ksg
+}  // namespace omniann

@@ -1,6 +1,6 @@
 #pragma once
-// Core of the search-based SSG refinement (Vamana-style candidate generation + robust prune), shared by
-// tools/build_ssg_search.cpp (whole graph in memory) and tools/build_ssg_shard.cpp (one shard of a partitioned build).
+// Core of the search-based SPG refinement (Vamana-style candidate generation + robust prune), shared by
+// tools/build_spg_search.cpp (whole graph in memory) and tools/build_spg_shard.cpp (one shard of a partitioned build).
 #include <algorithm>
 #include <atomic>
 #include <chrono>

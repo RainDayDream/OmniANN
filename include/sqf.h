@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include <vector>
 
-namespace ksg {
+namespace omniann {
 
 class SQF {
 public:
@@ -97,4 +97,4 @@ private:
     uint32_t n_ = 0, d_ = 0, bits_ = 8, dp_ = 0; float bias_ = 0; std::vector<float> a_, b_, w_, lo_, st_v_;
 };
 
-}  // namespace ksg
+}  // namespace omniann

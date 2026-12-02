@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Standard Recall@K of ksg_search result files: |result[:K] ∩ GT[:K]| / K per query (missing results count as misses), averaged.
+# Standard Recall@K of omniann_search result files: |result[:K] ∩ GT[:K]| / K per query (missing results count as misses), averaged.
 # result.bin: per query [int32 count][count ids]; groundtruth.bin: [u32 nq][u32 k] then nq*k u32 ids.
 # Usage: recall.py groundtruth.bin [--K 100] [--new2old file] result.bin|RUN_DIR ...
 #        recall.py groundtruth.bin --summary RUN_DIR ...   (TSV with QPS, latency percentiles, pages/query, RSS from each run dir)

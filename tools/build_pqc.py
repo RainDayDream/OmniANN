@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PQ sidecar for the KSG search (include/pqc.h): faiss ProductQuantizer (M sub-quantisers x 256), trained on a uniform sample,
+# PQ sidecar for the SUG search (include/pqc.h): faiss ProductQuantizer (M sub-quantisers x 256), trained on a uniform sample,
 # codes written in layout order (new2old). bias = mean squared quantisation error on a held-out sample.
 # Usage: build_pqc.py base.bin uint8|float out.pqc M new2old|- [train=1000000]
 import sys, time

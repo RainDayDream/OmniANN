@@ -1,8 +1,8 @@
-// ksg_search.cpp — KSG two-layer search (canonical implementation).
+// omniann_search.cpp — OmniANN dual-graph search (canonical implementation).
 //
 // Pipeline per query:
-//   IVFPQ starters (or starter cache)  ->  KSG / KSG sparse graph, in memory, top-L1
-//   -> first min(L1, L2) candidates seed the SSG dense graph on SSD, top-L2
+//   IVFPQ starters (or starter cache)  ->  SUG sparse graph, in memory, top-L1
+//   -> first min(L1, L2) candidates seed the SPG dense graph on SSD, top-L2
 //   -> optional exact rerank of the first rerank_k candidates (dense_ivfpq mode)
 //
 // Distances:
@@ -12,7 +12,7 @@
 //                 expanded node are re-scored exactly; final exact rerank.
 //
 // This file replaces the historical 7.8k-line search.cpp. It keeps only the
-// canonical path and its ablations (ksg_only / ssg_only / starter_only); the
+// canonical path and its ablations (sug_only / spg_only / starter_only); the
 // legacy variants are preserved on git branch archive/pre-cleanup-20261008.
 // Behaviour of the canonical path is identical to search.cpp at that commit
 
@@ -64,12 +64,12 @@ void openblas_set_num_threads(int);
 // ============================================================================
 struct Params {
     // data
-    std::string data_type, vec_file, query_file, gt_file, result_file, log_file = "ksg_search.log";
+    std::string data_type, vec_file, query_file, gt_file, result_file, log_file = "omniann_search.log";
     // index
     std::string mem_graph_file, disk_graph_file, mem_graph_offsets_file;
     std::string pq_index_file, starter_cache_file, dense_ivfpq_file;
     // search
-    std::string mode = "two_layer";  // two_layer | ksg_only | ssg_only | starter_only
+    std::string mode = "two_layer";  // two_layer | sug_only | spg_only | starter_only
     int K = 0, L1 = 0, L2 = 0, beam = 1, starter_count = 0;
     bool random_starter = false;
     int prefetch = 0;
@@ -82,7 +82,7 @@ struct Params {
     size_t rerank_k = 0;
     // system
     bool mmap_random = true;          // --mmap-advice random|normal
-    bool mem_graph_resident = false;  // copy KSG into anonymous (THP) memory
+    bool mem_graph_resident = false;  // copy SUG into anonymous (THP) memory
     bool dense_resident = false;      // copy dense sidecar into memory
     bool adc_prefetch = true;         // --no-adc-prefetch disables: prefetch PQ codes/beta/list ids of all neighbours before scoring
     bool adc_gather = true;           // --no-adc-gather disables; AVX-512 gather: AVX-512 gather for the 16 LUT lookups (changes float summation order)
@@ -93,30 +93,30 @@ struct Params {
     int colo_free = 0;                // --colo-free n: free expansions per sector read
     std::string colo_sq_results;      // --colo-sq-results perm_prefix: EXPERIMENT, unread candidates (SQ distance, ids via the new2old map) also enter the final top-K
     int colo_pipe_batch = 1;          // --colo-pipe-batch k: with --colo-pipe, wait until k reads have completed before processing (1 = each as it arrives)
-    bool colo_pipe = false;           // --colo-pipe: pipelined SSG reads (io_uring): keep `beam` reads in flight, process each page as it completes
-    bool colo_ssg_off = false;        // --colo-ssg-off: ABLATION, pages are read for exact distances only; their SSG neighbour lists are ignored
-    int colo_mem_L = 0;               // --colo-mem-L m: hybrid search - before every SSD round, expand candidates in memory over the KSG (SQ scores) while they rank within the best m (0 = off)
-    std::string colo_exact_frontier;  // --colo-exact-frontier perm_prefix: DIAGNOSTIC, score neighbours (SSG frontier and in-memory KSG phase) with exact distances (base vectors) instead of SQ
+    bool colo_pipe = false;           // --colo-pipe: pipelined SPG reads (io_uring): keep `beam` reads in flight, process each page as it completes
+    bool colo_spg_off = false;        // --colo-spg-off: ABLATION, pages are read for exact distances only; their SPG neighbour lists are ignored
+    int colo_mem_L = 0;               // --colo-mem-L m: hybrid search - before every SSD round, expand candidates in memory over the SUG (SQ scores) while they rank within the best m (0 = off)
+    std::string colo_exact_frontier;  // --colo-exact-frontier perm_prefix: DIAGNOSTIC, score neighbours (SPG frontier and in-memory SUG phase) with exact distances (base vectors) instead of SQ
     int colo_cache = 0;               // --colo-cache n: per-query sector cache
     std::string entry_file;           // --entry-file f: online starters from an in-memory centroid entry index
-    std::string dump_expanded;        // --dump-expanded f: binary dump of the SSG nodes expanded by every query (analysis)
+    std::string dump_expanded;        // --dump-expanded f: binary dump of the SPG nodes expanded by every query (analysis)
     bool dump_origin = false;         // --dump-origin: with --dump-expanded, also write f.origin (how each expanded node was found)
     std::string latency_dump;         // --latency-dump f: per-query latency (float32 us, query order, no header; same format as BL7_LAT_DUMP)
-    std::string colo_file;            // --colo-file f: co-located SSG (see include/colo_graph.h); final result = exact distances of expanded nodes
+    std::string colo_file;            // --colo-file f: co-located SPG (see include/colo_graph.h); final result = exact distances of expanded nodes
     std::string sq4_file;             // --sq4-file f (+ --sq4-resident): 4-bit sidecar for in-memory refine
     std::string sqf_file;             // --sqf-file f: affine SQ sidecar for float data of any dimension (include/sqf.h)
     std::string metric = "l2";        // --metric l2|ip: ip = maximum inner product (float data; see "Inner-product mode" below)
     float ip_norm2 = 0.f;             // --ip-norm2 m: largest squared norm of the base vectors (ip mode)
-    bool mem_graph_ssd = false;       // --mem-graph-ssd: KSG lists read from SSD (O_DIRECT pread per access); only offsets in memory
-    std::string mem_graph_compact;    // --mem-graph-compact f: compressed heap KSG adjacency (low-memory variant, include/compact_adj.h)
+    bool mem_graph_ssd = false;       // --mem-graph-ssd: SUG lists read from SSD (O_DIRECT pread per access); only offsets in memory
+    std::string mem_graph_compact;    // --mem-graph-compact f: compressed heap SUG adjacency (low-memory variant, include/compact_adj.h)
     std::string pqc_file;             // --pqc-file f: heap-resident PQ codes in place of the SQ codes (low-memory variant, include/pqc.h)
     bool sq4_resident = false;
     bool sq4_heap = false;            // --sq4-heap: SQ codes copied into anonymous memory (explicit, cgroup-safe)
     float sq4_mix = 1.f;
     bool io_stats = false;            // --io-stats: per-query SSD read accounting
-    float gate_k = 0.f;               // --refine-gate-k g: SSG refine only if ADC dist <= g * K-th best (0 = off)
+    float gate_k = 0.f;               // --refine-gate-k g: SPG refine only if ADC dist <= g * K-th best (0 = off)
     bool rerank_skip_known = false;   // --rerank-skip-known: skip exact reads for ids already refined (identical results)
-    float stop_eps = 0.f;             // --ssg_graph-stop-eps e: SSG early stop (see LayerOptions); 0 = off
+    float stop_eps = 0.f;             // --spg-stop-eps e: SPG early stop (see LayerOptions); 0 = off
     float refine_gate = 1.1f;         // --refine-gate m: skip exact refine of neighbours with ADC dist > m * worst(top-L); 0 = off
     bool dense_adc = true;            // table-based (ADC) dense distance; --no-dense-adc disables
     bool reuse_bitsets = true;        // --legacy-bitset-alloc disables
@@ -125,16 +125,16 @@ struct Params {
 static void usage(const char* prog) {
     std::fprintf(stderr,
         "Usage: %s --data_type uint8|float --vec base.bin --query query.bin --query_groundtruth_file gt.bin\n"
-        "  -K k -L1 l1 -L2 l2 [-B beam] --mem_graph KSG.graph --disk_graph SSG.graph\n"
+        "  -K k -L1 l1 -L2 l2 [-B beam] --mem_graph SUG.graph --disk_graph SPG.graph\n"
         "  [--pq_index_file ivfpq] [--starter-cache-file f] [--starter-count n] [--random]\n"
-        "  [--mode two_layer|ksg_only|ssg_only|starter_only] (legacy: --single, --starter-only)\n"
+        "  [--mode two_layer|sug_only|spg_only|starter_only] (legacy: --single, --starter-only)\n"
         "  [--search-distance exact|dense_ivfpq] [--dense-ivfpq-file f] [--dense-ivfpq-resident] [--no-dense-adc]\n"
         "  [--dense-refine-neighbors n] [--dense-refine-push all|refined] [--rerank-k n]\n"
         "  [--exact-read-order candidate|id] [--rerank-read-order candidate|id]\n"
         "  [--prefetch d] [--mem-neighbor-limit n] [--disk-neighbor-limit n]\n"
         "  [--mem-graph-offsets-file f] [--mem-graph-resident] [--no-resident-hugepage]\n"
         "  [--mmap-advice random|normal] [--visited-set auto|bitmap|hash] [--legacy-bitset-alloc]\n"
-        "  [--ssg_graph-stop-eps e] [--refine-gate-k g] [--rerank-skip-known] [--colo-file f] [--sq-only] [--colo-perm prefix] [--colo-free n] [--colo-cache n] [--entry-file f] [--colo-io mmap|uring|pread] [--sq4-file f] [--sq4-resident] [--sq4-heap] [--pqc-file f] [--mem-graph-compact f] [--mem-graph-ssd] [--io-stats] [--trace-found] [--refine-gate m] [--no-adc-prefetch] [--no-adc-gather] [--result_file f] [--log_file f]\n"
+        "  [--spg-stop-eps e] [--refine-gate-k g] [--rerank-skip-known] [--colo-file f] [--sq-only] [--colo-perm prefix] [--colo-free n] [--colo-cache n] [--entry-file f] [--colo-io mmap|uring|pread] [--sq4-file f] [--sq4-resident] [--sq4-heap] [--pqc-file f] [--mem-graph-compact f] [--mem-graph-ssd] [--io-stats] [--trace-found] [--refine-gate m] [--no-adc-prefetch] [--no-adc-gather] [--result_file f] [--log_file f]\n"
         "Accepted no-op legacy flags: --indisk --heap-search\n", prog);
 }
 
@@ -195,7 +195,7 @@ static bool parse(int argc, char** argv, Params& p) {
         else if (a == "--colo-perm") p.colo_perm = next();
         else if (a == "--colo-free") p.colo_free = std::stoi(next());
         else if (a == "--colo-mem-L") p.colo_mem_L = std::stoi(next());
-        else if (a == "--colo-ssg-off") p.colo_ssg_off = true;
+        else if (a == "--colo-spg-off") p.colo_spg_off = true;
         else if (a == "--colo-pipe") p.colo_pipe = true;
         else if (a == "--colo-pipe-batch") p.colo_pipe_batch = std::max(1, std::stoi(next()));
         else if (a == "--colo-sq-results") p.colo_sq_results = next();
@@ -208,7 +208,7 @@ static bool parse(int argc, char** argv, Params& p) {
         else if (a == "--ip-norm2") p.ip_norm2 = std::stof(next());
         else if (a == "--sq4-heap") p.sq4_heap = true;
         else if (a == "--sq4-mix") p.sq4_mix = std::stof(next());
-        else if (a == "--ssg_graph-stop-eps") p.stop_eps = std::stof(next());
+        else if (a == "--spg-stop-eps") p.stop_eps = std::stof(next());
         else if (a == "--refine-gate-k") p.gate_k = std::stof(next());
         else if (a == "--rerank-skip-known") p.rerank_skip_known = true;
         else if (a == "--trace-found") p.trace_found = true;
@@ -235,8 +235,8 @@ static bool parse(int argc, char** argv, Params& p) {
     }
     if (single && starter_only) { std::fprintf(stderr, "--single and --starter-only are exclusive\n"); return false; }
     if (starter_only) p.mode = "starter_only";
-    if (single) p.mode = p.mem_graph_file.empty() ? "ssg_only" : "ksg_only";
-    const bool known_mode = p.mode == "two_layer" || p.mode == "ksg_only" || p.mode == "ssg_only" || p.mode == "starter_only";
+    if (single) p.mode = p.mem_graph_file.empty() ? "spg_only" : "sug_only";
+    const bool known_mode = p.mode == "two_layer" || p.mode == "sug_only" || p.mode == "spg_only" || p.mode == "starter_only";
     if (!known_mode) { std::fprintf(stderr, "unknown --mode %s\n", p.mode.c_str()); return false; }
     if (p.data_type != "uint8" && p.data_type != "float") { std::fprintf(stderr, "--data_type uint8|float required\n"); return false; }
     if (p.vec_file.empty() || p.query_file.empty() || p.gt_file.empty()) { std::fprintf(stderr, "--vec, --query, --query_groundtruth_file required\n"); return false; }
@@ -247,8 +247,8 @@ static bool parse(int argc, char** argv, Params& p) {
     if (p.mode == "two_layer" && (p.mem_graph_file.empty() || (p.disk_graph_file.empty() && p.colo_file.empty()) || p.L1 <= 0 || p.L2 <= 0)) {
         std::fprintf(stderr, "two_layer needs --mem_graph, --disk_graph (or --colo-file), -L1, -L2\n"); return false;
     }
-    if (p.mode == "ksg_only" && (p.mem_graph_file.empty() || p.L1 <= 0)) { std::fprintf(stderr, "ksg_only needs --mem_graph and -L1\n"); return false; }
-    if (p.mode == "ssg_only" && (p.disk_graph_file.empty() || p.L2 <= 0)) { std::fprintf(stderr, "ssg_only needs --disk_graph and -L2\n"); return false; }
+    if (p.mode == "sug_only" && (p.mem_graph_file.empty() || p.L1 <= 0)) { std::fprintf(stderr, "sug_only needs --mem_graph and -L1\n"); return false; }
+    if (p.mode == "spg_only" && (p.disk_graph_file.empty() || p.L2 <= 0)) { std::fprintf(stderr, "spg_only needs --disk_graph and -L2\n"); return false; }
     if (p.L1 <= 0 && p.starter_count <= 0) { std::fprintf(stderr, "need -L1 (starters = L1/5) or --starter-count\n"); return false; }
     return true;
 }
@@ -260,15 +260,15 @@ static int effective_starter_count(const Params& p) {
 // ============================================================================
 // Distances
 // ============================================================================
-static std::unique_ptr<ksg::DenseIVFPQReader> g_dense;
-static std::unique_ptr<ksg::DenseADC> g_adc;
+static std::unique_ptr<omniann::DenseIVFPQReader> g_dense;
+static std::unique_ptr<omniann::DenseADC> g_adc;
 static int g_colo_io = 0;   // 0 = mmap, 1 = io_uring O_DIRECT (batch per beam), 2 = synchronous pread O_DIRECT
-static std::unique_ptr<ksg::ColoGraph> g_colo;   // --colo-file: co-located SSG (vector + neighbours in one record)
+static std::unique_ptr<omniann::ColoGraph> g_colo;   // --colo-file: co-located SPG (vector + neighbours in one record)
 static thread_local std::vector<Neighbor> t_colo_exact;   // exact distances of the nodes expanded in the current query
 static bool g_dump_kind = false;                         // set when --dump-expanded is given
 static thread_local std::vector<uint8_t> t_colo_kind;
 // --dump-origin (analysis, off by default): for every candidate of the co-located search, how it was met. Bits: 1 = seed handed over
-// by the KSG phase, 2 = neighbour of a node expanded in memory over the KSG, 4 = SSG neighbour in a record read from the SSD; the
+// by the SUG phase, 2 = neighbour of a node expanded in memory over the SUG, 4 = SPG neighbour in a record read from the SSD; the
 // same source shifted by 3 (8 / 16 / 32) marks the FIRST meeting, which is the one that let it into the candidate list (the
 // visited set admits a node once). t_colo_orig runs parallel to t_colo_exact (0 for free in-sector records).
 static bool g_dump_origin = false;
@@ -320,7 +320,7 @@ struct EntryIndex {
     }
 };
 static EntryIndex g_entry; static bool g_has_entry = false;   // --sq4-mix a: refine distance = a*sq4 + (1-a)*adc
-static std::unique_ptr<ksg::SQ4> g_sq4;   // --sq4-file: in-memory 4-bit refine (replaces exact refine reads)  // --dense-adc: table-based dense distance
+static std::unique_ptr<omniann::SQ4> g_sq4;   // --sq4-file: in-memory 4-bit refine (replaces exact refine reads)  // --dense-adc: table-based dense distance
 
 template <typename T>
 inline float exact_distance(const T* q, const T* v, size_t dim) {
@@ -339,8 +339,8 @@ inline void dist_batch2(const T* q, const T* v0, const T* v1, size_t dim, DisTyp
 
 // ---- data-type dispatch for the SQ sidecar and the co-located record vectors (uint8 d=128: SQ4/SQ5 + u8 records;
 //      float any d: SQF + fp16 records) ----
-static std::unique_ptr<ksg::SQF> g_sqf;   // --sqf-file: affine SQ for float vectors of any dimension
-static std::unique_ptr<ksg::PQC> g_pqc;   // --pqc-file: PQ codes replace the SQ codes (takes precedence)
+static std::unique_ptr<omniann::SQF> g_sqf;   // --sqf-file: affine SQ for float vectors of any dimension
+static std::unique_ptr<omniann::PQC> g_pqc;   // --pqc-file: PQ codes replace the SQ codes (takes precedence)
 static const void* g_exact_base = nullptr;               // --colo-exact-frontier: base vectors (original ids), uint8 or float
 template <class T> inline float exact_frontier_dist(const T* q, uint32_t orig, size_t dim) {   // diagnostic
     if constexpr (std::is_same<T, uint8_t>::value) return exact_distance(q, static_cast<const uint8_t*>(g_exact_base) + size_t(orig) * dim, dim);
@@ -393,13 +393,13 @@ template <class T> inline float exact_frontier_dist(const T* q, uint32_t orig, s
 static bool g_trace = false;
 static const int32_t kTH[] = {0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 3000, 5000, 8000, 12000, 20000};
 static constexpr int kNTH = sizeof(kTH) / sizeof(kTH[0]);
-// [0]=top-100, [1]=top-10 ; ksg_cum: found by KSG within e KSG expansions ; all_cum: found by KSG or by SSG within e SSG expansions
-static std::vector<uint32_t> g_indeg;   // in-degree of every SSG node (only with --trace-found), capped by disk_neighbor_limit
+// [0]=top-100, [1]=top-10 ; sug_cum: found by SUG within e SUG expansions ; all_cum: found by SUG or by SPG within e SPG expansions
+static std::vector<uint32_t> g_indeg;   // in-degree of every SPG node (only with --trace-found), capped by disk_neighbor_limit
 static const uint32_t kIndegEdges[] = {0, 8, 16, 32, 48, 64, 96, 128, 192};   // bucket lower bounds
 static constexpr int kNIB = sizeof(kIndegEdges) / sizeof(kIndegEdges[0]);
-// discovery class: 0 = KSG phase, 1 = SSG <=10, 2 = <=50, 3 = <=200, 4 = later or never
+// discovery class: 0 = SUG phase, 1 = SPG <=10, 2 = <=50, 3 = <=200, 4 = later or never
 static std::atomic<uint64_t> g_tr_cls_indeg[5][kNIB], g_tr_cls_rank[5][3];
-static std::atomic<uint64_t> g_tr_ksg_cum[2][kNTH], g_tr_all_cum[2][kNTH], g_tr_total[2], g_tr_ksg_exp, g_tr_ssg_exp, g_tr_q;
+static std::atomic<uint64_t> g_tr_sug_cum[2][kNTH], g_tr_all_cum[2][kNTH], g_tr_total[2], g_tr_sug_exp, g_tr_spg_exp, g_tr_q;
 struct FoundTrace {
     std::vector<GID_Type> gt;      // sorted ground-truth ids (top-100)
     std::vector<int32_t> rk;       // true rank of gt[i]
@@ -421,7 +421,7 @@ struct FoundTrace {
 
 // ---------------------------------------------------------------------------
 // [B1] Optional per-query I/O accounting (--io-stats). Counts what an SSD-resident
-// implementation would have to read: SSG records (4 KB pages they touch) and exact
+// implementation would have to read: SPG records (4 KB pages they touch) and exact
 // base vectors (refine / rerank / exact traversal), deduplicated per query.
 // Disabled by default; the counting branch is a single predictable test.
 // ---------------------------------------------------------------------------
@@ -429,34 +429,34 @@ static bool g_io_stats = false;
 static bool g_track_exact = false;   // --rerank-skip-known: remember ids whose distance is already exact
 static VisitedSet& exact_set() { thread_local VisitedSet t; thread_local bool init = false; if (!init) { t.reserve_hash(); init = true; } return t; }
 struct IoStats {
-    uint64_t ksg_expand = 0, ssg_expand = 0, ssg_pages = 0;
+    uint64_t sug_expand = 0, spg_expand = 0, spg_pages = 0;
     uint64_t vec_reads = 0, vec_pages = 0, rerank_reads = 0;
-    uint64_t ksg_vec = 0, ssg_vec = 0, rerank_skipped = 0;   // refine reads split by layer; rerank reads avoided
+    uint64_t sug_vec = 0, spg_vec = 0, rerank_skipped = 0;   // refine reads split by layer; rerank reads avoided
 };
 struct IoTracker {
     IoStats q;            // current query
-    VisitedSet ssg_seen;  // page ids touched in this query
+    VisitedSet spg_seen;  // page ids touched in this query
     VisitedSet vec_seen;
-    bool in_ssg = false;   // layer currently searching (set by graph_search)
+    bool in_spg = false;   // layer currently searching (set by graph_search)
     bool init = false;
     void begin() {
-        if (!init) { ssg_seen.reserve_hash(); vec_seen.reserve_hash(); init = true; }
-        ssg_seen.clear(); vec_seen.clear(); q = IoStats{};
+        if (!init) { spg_seen.reserve_hash(); vec_seen.reserve_hash(); init = true; }
+        spg_seen.clear(); vec_seen.clear(); q = IoStats{};
     }
 };
 static IoTracker& io_tracker() { thread_local IoTracker t; return t; }
-static size_t g_ssg_record_bytes = 0, g_ssg_meta_bytes = 0, g_vec_bytes = 0;
-inline void io_note_ssg(GID_Type id) {
+static size_t g_spg_record_bytes = 0, g_spg_meta_bytes = 0, g_vec_bytes = 0;
+inline void io_note_spg(GID_Type id) {
     IoTracker& t = io_tracker();
-    ++t.q.ssg_expand;
-    if (g_colo) { if (t.ssg_seen.insert(static_cast<uint32_t>(g_colo->sector_of(id)))) ++t.q.ssg_pages; return; }
-    const uint64_t off = g_ssg_meta_bytes + static_cast<uint64_t>(id) * g_ssg_record_bytes;
-    for (uint64_t pg = off >> 12; pg <= (off + g_ssg_record_bytes - 1) >> 12; ++pg)
-        if (t.ssg_seen.insert(static_cast<uint32_t>(pg))) ++t.q.ssg_pages;
+    ++t.q.spg_expand;
+    if (g_colo) { if (t.spg_seen.insert(static_cast<uint32_t>(g_colo->sector_of(id)))) ++t.q.spg_pages; return; }
+    const uint64_t off = g_spg_meta_bytes + static_cast<uint64_t>(id) * g_spg_record_bytes;
+    for (uint64_t pg = off >> 12; pg <= (off + g_spg_record_bytes - 1) >> 12; ++pg)
+        if (t.spg_seen.insert(static_cast<uint32_t>(pg))) ++t.q.spg_pages;
 }
 inline void io_note_vec(GID_Type id, bool rerank) {
     IoTracker& t = io_tracker();
-    if (rerank) ++t.q.rerank_reads; else { ++t.q.vec_reads; if (t.in_ssg) ++t.q.ssg_vec; else ++t.q.ksg_vec; }
+    if (rerank) ++t.q.rerank_reads; else { ++t.q.vec_reads; if (t.in_spg) ++t.q.spg_vec; else ++t.q.sug_vec; }
     const uint64_t off = 8 + static_cast<uint64_t>(id) * g_vec_bytes;
     for (uint64_t pg = off >> 12; pg <= (off + g_vec_bytes - 1) >> 12; ++pg)
         if (t.vec_seen.insert(static_cast<uint32_t>(pg))) ++t.q.vec_pages;
@@ -473,7 +473,7 @@ inline float traversal_distance(const T* q, const VecMMapReader<T>& vecs, GID_Ty
 }
 
 // ============================================================================
-// Graph search (shared by the KSG and SSG layers)
+// Graph search (shared by the SUG and SPG layers)
 // ============================================================================
 struct LayerOptions {
     int prefetch = 0;
@@ -482,11 +482,11 @@ struct LayerOptions {
     bool dense_refine_push_all = true;
     bool exact_read_order_id = false;
     bool reuse_bitsets = true;
-    bool is_ssg = false;   // layer identity, only used for I/O accounting
+    bool is_spg = false;   // layer identity, only used for I/O accounting
     float refine_gate = 0.f;
     bool adc_prefetch = false;
-    const ksg::ColoGraph* colo = nullptr;   // SSG layer only: read neighbours AND the exact vector from one co-located record
-    float gate_k = 0.f;     // >0 (SSG): refine only neighbours whose ADC distance <= gate_k * (K-th best so far)
+    const omniann::ColoGraph* colo = nullptr;   // SPG layer only: read neighbours AND the exact vector from one co-located record
+    float gate_k = 0.f;     // >0 (SPG): refine only neighbours whose ADC distance <= gate_k * (K-th best so far)
     float stop_eps = 0.f;   // >0: stop when the best unexpanded candidate is farther than (1+eps)^2 * (K-th best); K = stop_k
     size_t stop_k = 100;
 };
@@ -507,7 +507,7 @@ void graph_search(const std::vector<T>& query, const VecMMapReader<T>& vecs,
                   const GraphMMapRW<GID_Type, GL_Type>& graph, int L, int beam,
                   std::vector<Neighbor>& candidates, VisitedSet& visited, const LayerOptions& opt, FoundTrace* tr = nullptr) {
     if (L <= 0) { candidates.clear(); return; }
-    if (g_io_stats) io_tracker().in_ssg = opt.is_ssg;
+    if (g_io_stats) io_tracker().in_spg = opt.is_spg;
     const size_t n_graph = graph.size();
     const size_t n_vec = vecs.num_vectors();
     const size_t dim = query.size();
@@ -581,8 +581,8 @@ void graph_search(const std::vector<T>& query, const VecMMapReader<T>& vecs,
                 colo_sectors.clear();
                 for (const auto& nd : expand) colo_sectors.push_back(nd.id < n_graph ? opt.colo->sector_of(nd.id) : 1);
                 colo_bufs.resize(colo_sectors.size());
-                static thread_local ksg::UringReader ring(64);
-                const int dfd = const_cast<ksg::ColoGraph*>(opt.colo)->direct_fd(opt.colo->path());
+                static thread_local omniann::UringReader ring(64);
+                const int dfd = const_cast<omniann::ColoGraph*>(opt.colo)->direct_fd(opt.colo->path());
                 if (g_colo_io == 1) ring.read_sectors(dfd, colo_sectors.data(), colo_sectors.size(), colo_bufs.data());
                 else {
                     thread_local uint8_t* sbuf = nullptr;
@@ -598,7 +598,7 @@ void graph_search(const std::vector<T>& query, const VecMMapReader<T>& vecs,
             const auto& node = expand[ei];
             if (node.id >= n_graph) continue;
             if (tr) ++tr->nexp;
-            if (g_io_stats) { if (opt.is_ssg) io_note_ssg(node.id); else ++io_tracker().q.ksg_expand; }
+            if (g_io_stats) { if (opt.is_spg) io_note_spg(node.id); else ++io_tracker().q.sug_expand; }
             const GID_Type* nbrs = nullptr;
             size_t count = 0;
             if constexpr (std::is_same<T, uint8_t>::value) {
@@ -744,7 +744,7 @@ void graph_search(const std::vector<T>& query, const VecMMapReader<T>& vecs,
 }
 
 // ---------------------------------------------------------------------------
-// SSG search over the CO-LOCATED layout with SQ-only neighbour scoring (memory-budget configuration).
+// SPG search over the CO-LOCATED layout with SQ-only neighbour scoring (memory-budget configuration).
 // One expansion = one 4 KB sector read (io_uring batch per beam, or mmap); the sector also carries the exact vectors of the other
 // records stored with it. With a page-locality ordering (--colo-perm) those are near neighbours; --colo-free lets the search expand
 // them "for free" (no extra I/O) when their exact distance would enter the current top-L.
@@ -755,14 +755,14 @@ static int g_colo_free = 0;                              // --colo-free n: max f
 static std::vector<uint32_t> g_sqres_n2o;                // --colo-sq-results: layout id -> original id
 static int g_colo_pipe_batch = 1;                        // --colo-pipe-batch (see Params)
 static bool g_colo_pipe = false;                         // --colo-pipe (see Params)
-static bool g_colo_ssg_off = false;                      // --colo-ssg-off (see Params)
+static bool g_colo_spg_off = false;                      // --colo-spg-off (see Params)
 static int g_colo_mem_L = 0;                             // --colo-mem-L (see Params)
-static const GraphMMapRW<GID_Type, GL_Type>* g_ksg = nullptr;   // KSG for the hybrid in-memory phase (layout ids)
+static const GraphMMapRW<GID_Type, GL_Type>* g_sug = nullptr;   // SUG for the hybrid in-memory phase (layout ids)
 static int g_colo_cache = 0;                             // --colo-cache n: per-query cache of the last n sectors read (0 = off)
 struct ColoStats { uint64_t sectors = 0, expand = 0, free_expand = 0, cache_hits = 0, mem_expand = 0; };
 static thread_local ColoStats t_colo_stats;
 template <typename T>
-static void graph_search_colo_sq(const std::vector<T>& query, const ksg::ColoGraph& colo, int L, int beam,
+static void graph_search_colo_sq(const std::vector<T>& query, const omniann::ColoGraph& colo, int L, int beam,
                                  std::vector<Neighbor>& seeds, VisitedSet& visited, const LayerOptions& opt) {
     const size_t cap = static_cast<size_t>(L), n = colo.size(), dim = query.size();
     const bool perm = !g_perm_n2o.empty();
@@ -777,7 +777,7 @@ static void graph_search_colo_sq(const std::vector<T>& query, const ksg::ColoGra
         if (top.size() < cap || nb < top.top()) { top.push(nb); frontier.push(nb); if (top.size() > cap) top.pop(); }
         if (mcap && (mtop.size() < mcap || nb < mtop.top())) { mtop.push(nb); mfront.push(nb); if (mtop.size() > mcap) mtop.pop(); }
     };
-    // --ssg_graph-stop-eps e: stop once the best unexpanded candidate (SQ distance) is beyond (1+e)^2 x the K-th best EXACT distance seen
+    // --spg-stop-eps e: stop once the best unexpanded candidate (SQ distance) is beyond (1+e)^2 x the K-th best EXACT distance seen
     dary_max_heap<4> exk; const float stop_factor = (1.f + opt.stop_eps) * (1.f + opt.stop_eps);
     auto note_exact = [&](uint32_t id, float d) {
         if (opt.stop_eps > 0.f && (exk.size() < opt.stop_k || d < exk.top().distance)) { exk.push(Neighbor(id, d)); if (exk.size() > opt.stop_k) exk.pop(); }
@@ -792,7 +792,7 @@ static void graph_search_colo_sq(const std::vector<T>& query, const ksg::ColoGra
     }
     thread_local std::vector<Neighbor> expand_list; thread_local std::vector<uint64_t> secs; thread_local std::vector<const uint8_t*> bufs;
     thread_local std::vector<Neighbor> approx; thread_local std::vector<uint32_t> fresh;
-    static thread_local ksg::UringReader ring(64);
+    static thread_local omniann::UringReader ring(64);
     thread_local uint8_t* sbuf = nullptr;
     thread_local std::vector<uint8_t> qcache_buf; thread_local std::vector<uint64_t> qcache_sec;
     size_t qcache_n = 0, qcache_next = 0;
@@ -838,10 +838,10 @@ static void graph_search_colo_sq(const std::vector<T>& query, const ksg::ColoGra
         }
         ins(sct, static_cast<uint32_t>(slot));
     };
-    const int dfd = g_colo_io != 0 ? const_cast<ksg::ColoGraph&>(colo).direct_fd(colo.path()) : -1;
+    const int dfd = g_colo_io != 0 ? const_cast<omniann::ColoGraph&>(colo).direct_fd(colo.path()) : -1;
     // score the neighbours of one record and push the best ones (same rule as the SQ-only path of graph_search)
     auto relax = [&](const uint8_t* rec) {
-        if (g_colo_ssg_off) return;   // ablation: SSG neighbours not used (expansion only through the KSG)
+        if (g_colo_spg_off) return;   // ablation: SPG neighbours not used (expansion only through the SUG)
         const uint32_t* nb = colo.neighbors(rec);
         size_t cnt = colo.neighbor_count(rec);
         if (opt.neighbor_limit > 0) cnt = std::min(cnt, static_cast<size_t>(opt.neighbor_limit));
@@ -868,7 +868,7 @@ static void graph_search_colo_sq(const std::vector<T>& query, const ksg::ColoGra
         }
         for (size_t i = 0; i < keep; ++i) push(approx[i]);
     };
-    // in-memory phase: best-first over the KSG with SQ scores, restricted to the best mcap candidates (no I/O)
+    // in-memory phase: best-first over the SUG with SQ scores, restricted to the best mcap candidates (no I/O)
     thread_local std::vector<Neighbor> mapprox;
     auto memory_phase = [&]() {
         while (!mfront.empty()) {
@@ -877,7 +877,7 @@ static void graph_search_colo_sq(const std::vector<T>& query, const ksg::ColoGra
             mfront.pop();
             if (!mexp->insert(c.id)) continue;
             ++t_colo_stats.mem_expand;
-            const auto nv = g_ksg->get_neighbors_view(static_cast<GL_Type>(c.id));
+            const auto nv = g_sug->get_neighbors_view(static_cast<GL_Type>(c.id));
             mapprox.clear();
             for (size_t i = 0; i < static_cast<size_t>(nv.count); ++i) {
                 const uint32_t v = nv.data[i]; if (v >= n) continue;
@@ -1233,8 +1233,8 @@ static std::unique_ptr<GraphMMapRW<GID_Type, GL_Type>> open_graph(const std::str
     std::unique_ptr<GraphMMapRW<GID_Type, GL_Type>> g(new GraphMMapRW<GID_Type, GL_Type>(file));
     if (!compact.empty()) {   // header from the graph file only; lists from the compressed heap copy
         const auto t0 = std::chrono::steady_clock::now();
-        std::unique_ptr<ksg::CompactAdj> c(new ksg::CompactAdj(compact));
-        if (c->size() != g->size()) throw std::runtime_error("compact KSG node count does not match " + file);
+        std::unique_ptr<omniann::CompactAdj> c(new omniann::CompactAdj(compact));
+        if (c->size() != g->size()) throw std::runtime_error("compact SUG node count does not match " + file);
         g_logger->info("{} graph compact (heap): {:.3f} GiB in {:.2f} s ({})", label, c->bytes() / 1073741824.0,
                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), compact);
         g->set_compact(std::move(c));
@@ -1273,17 +1273,17 @@ int run(const Params& p) {
     const size_t nq = queries.size();
     g_logger->info("base {} ({} x {}), queries {}, mode={}, distance={}", p.vec_file, nv, vecs.dim(), nq, p.mode, p.search_distance);
 
-    const bool need_ksg = p.mode == "two_layer" || p.mode == "ksg_only";
+    const bool need_sug = p.mode == "two_layer" || p.mode == "sug_only";
     // with a co-located layout the SSD graph is read from --colo-file only; --disk_graph is optional (opened when given, header only)
-    const bool need_ssg = (p.mode == "two_layer" && !p.disk_graph_file.empty()) || p.mode == "ssg_only";
-    auto ksg_graph = need_ksg ? open_graph(p.mem_graph_file, "KSG", p, p.mem_graph_resident, p.mem_graph_offsets_file, p.mem_graph_compact) : nullptr;
+    const bool need_spg = (p.mode == "two_layer" && !p.disk_graph_file.empty()) || p.mode == "spg_only";
+    auto sug_graph = need_sug ? open_graph(p.mem_graph_file, "SUG", p, p.mem_graph_resident, p.mem_graph_offsets_file, p.mem_graph_compact) : nullptr;
     if (p.mem_graph_ssd) {
-        if (!ksg_graph || p.mem_graph_resident || !p.mem_graph_compact.empty()) throw std::runtime_error("--mem-graph-ssd needs --mem_graph without --mem-graph-resident / --mem-graph-compact");
-        ksg_graph->set_ssd(p.mem_graph_file);
-        g_logger->info("KSG graph on SSD: lists read with O_DIRECT on every access (offsets in memory)");
+        if (!sug_graph || p.mem_graph_resident || !p.mem_graph_compact.empty()) throw std::runtime_error("--mem-graph-ssd needs --mem_graph without --mem-graph-resident / --mem-graph-compact");
+        sug_graph->set_ssd(p.mem_graph_file);
+        g_logger->info("SUG graph on SSD: lists read with O_DIRECT on every access (offsets in memory)");
     }
-    auto ssg_graph = need_ssg ? open_graph(p.disk_graph_file, "SSG", p, false, "") : nullptr;
-    if (p.colo_mem_L > 0) { if (!ksg_graph) throw std::runtime_error("--colo-mem-L needs the KSG (two_layer mode)"); g_ksg = ksg_graph.get(); }
+    auto spg_graph = need_spg ? open_graph(p.disk_graph_file, "SPG", p, false, "") : nullptr;
+    if (p.colo_mem_L > 0) { if (!sug_graph) throw std::runtime_error("--colo-mem-L needs the SUG (two_layer mode)"); g_sug = sug_graph.get(); }
 
     const int K = p.K, sl = effective_starter_count(p), beam = p.beam;
     const int L1 = p.L1, L2 = p.L2;
@@ -1299,19 +1299,19 @@ int run(const Params& p) {
     // Entry index is loaded before the timing window (like any index); its per-query starter search runs INSIDE the window.
     if (!p.entry_file.empty()) { g_entry.load(p.entry_file); g_has_entry = true; g_logger->info("entry index: {} centroids x {} reps (online starters)", g_entry.C, g_entry.r); }
 
-    LayerOptions ksg_opt{p.prefetch, p.mem_neighbor_limit, p.dense_refine_neighbors, p.dense_refine_push_all, p.exact_read_order_id, p.reuse_bitsets};
-    LayerOptions ssg_opt = ksg_opt;
-    ssg_opt.neighbor_limit = p.disk_neighbor_limit;
-    ssg_opt.is_ssg = true;
-    ksg_opt.refine_gate = ssg_opt.refine_gate = p.refine_gate;
-    ksg_opt.adc_prefetch = ssg_opt.adc_prefetch = p.adc_prefetch;
-    ssg_opt.gate_k = p.gate_k;
+    LayerOptions sug_opt{p.prefetch, p.mem_neighbor_limit, p.dense_refine_neighbors, p.dense_refine_push_all, p.exact_read_order_id, p.reuse_bitsets};
+    LayerOptions spg_opt = sug_opt;
+    spg_opt.neighbor_limit = p.disk_neighbor_limit;
+    spg_opt.is_spg = true;
+    sug_opt.refine_gate = spg_opt.refine_gate = p.refine_gate;
+    sug_opt.adc_prefetch = spg_opt.adc_prefetch = p.adc_prefetch;
+    spg_opt.gate_k = p.gate_k;
     g_track_exact = p.rerank_skip_known;
     g_sq4_mix = p.sq4_mix;
     g_colo_io = p.colo_io;
-    if (!p.colo_file.empty()) { g_colo.reset(new ksg::ColoGraph(p.colo_file)); ssg_opt.colo = g_colo.get(); g_logger->info("co-located SSG: {} nodes, degree {}, {} per sector", g_colo->size(), g_colo->degree(), g_colo->per_sector()); }
-    if (!p.sq4_file.empty()) { g_sq4.reset(new ksg::SQ4(p.sq4_file, p.sq4_resident, p.sq4_heap)); g_logger->info("SQ4 sidecar loaded: {} vectors", g_sq4->size()); }
-    if (!p.sqf_file.empty()) { g_sqf.reset(new ksg::SQF(p.sqf_file, p.sq4_resident)); g_logger->info("SQF sidecar loaded: {} vectors, d={}", g_sqf->size(), g_sqf->dim()); }
+    if (!p.colo_file.empty()) { g_colo.reset(new omniann::ColoGraph(p.colo_file)); spg_opt.colo = g_colo.get(); g_logger->info("co-located SPG: {} nodes, degree {}, {} per sector", g_colo->size(), g_colo->degree(), g_colo->per_sector()); }
+    if (!p.sq4_file.empty()) { g_sq4.reset(new omniann::SQ4(p.sq4_file, p.sq4_resident, p.sq4_heap)); g_logger->info("SQ4 sidecar loaded: {} vectors", g_sq4->size()); }
+    if (!p.sqf_file.empty()) { g_sqf.reset(new omniann::SQF(p.sqf_file, p.sq4_resident)); g_logger->info("SQF sidecar loaded: {} vectors, d={}", g_sqf->size(), g_sqf->dim()); }
     if (p.metric != "l2" && p.metric != "ip") throw std::runtime_error("--metric l2|ip");
     if (p.metric == "ip") {
         if (!std::is_same<T, float>::value) throw std::runtime_error("--metric ip needs --data_type float");
@@ -1322,10 +1322,10 @@ int run(const Params& p) {
         g_ip = true; g_ip_m2 = p.ip_norm2;
         g_logger->info("metric: inner product, distance = |q|^2 + {} - 2 <q, x>", g_ip_m2);
     }
-    if (!p.pqc_file.empty()) { g_pqc.reset(new ksg::PQC(p.pqc_file)); g_logger->info("PQC sidecar loaded: {} vectors, {} B/vector (heap)", g_pqc->size(), g_pqc->bytes_per_vector()); }
+    if (!p.pqc_file.empty()) { g_pqc.reset(new omniann::PQC(p.pqc_file)); g_logger->info("PQC sidecar loaded: {} vectors, {} B/vector (heap)", g_pqc->size(), g_pqc->bytes_per_vector()); }
     g_sq_only = p.sq_only && (g_pqc != nullptr || (std::is_same<T, uint8_t>::value ? g_sq4 != nullptr : g_sqf != nullptr));
     g_colo_free = p.colo_free;
-    g_colo_mem_L = p.colo_mem_L; g_colo_ssg_off = p.colo_ssg_off;
+    g_colo_mem_L = p.colo_mem_L; g_colo_spg_off = p.colo_spg_off;
     g_colo_pipe = p.colo_pipe; g_colo_pipe_batch = p.colo_pipe_batch;
     if (g_colo_pipe && p.colo_io != 1) throw std::runtime_error("--colo-pipe needs --colo-io uring");
     if (!p.colo_sq_results.empty()) {
@@ -1354,54 +1354,54 @@ int run(const Params& p) {
         g_logger->info("colo permutation loaded: {} ids", g_perm_n2o.size());
     }
     if (p.sq_only && !g_sq_only) throw std::runtime_error("--sq-only needs --sq4-file (uint8), --sqf-file (float) or --pqc-file");
-    if (p.mode == "two_layer" && !ssg_graph && !(!p.colo_file.empty() && g_sq_only)) throw std::runtime_error("without --disk_graph, two_layer needs --colo-file and --sq-only");
-    ssg_opt.stop_eps = p.stop_eps; ssg_opt.stop_k = static_cast<size_t>(p.K);
+    if (p.mode == "two_layer" && !spg_graph && !(!p.colo_file.empty() && g_sq_only)) throw std::runtime_error("without --disk_graph, two_layer needs --colo-file and --sq-only");
+    spg_opt.stop_eps = p.stop_eps; spg_opt.stop_k = static_cast<size_t>(p.K);
     g_io_stats = p.io_stats;
     g_trace = p.trace_found;
-    if (g_trace && ssg_graph) {
-        const size_t nn = ssg_graph->size();
+    if (g_trace && spg_graph) {
+        const size_t nn = spg_graph->size();
         std::vector<std::atomic<uint32_t>> ind(nn);
         for (auto& x : ind) x.store(0, std::memory_order_relaxed);
         #pragma omp parallel for schedule(static, 65536)
         for (size_t i = 0; i < nn; ++i) {
-            auto v = ssg_graph->get_neighbors_view(static_cast<GID_Type>(i));
-            size_t c = v.size(); if (ssg_opt.neighbor_limit > 0) c = std::min(c, static_cast<size_t>(ssg_opt.neighbor_limit));
+            auto v = spg_graph->get_neighbors_view(static_cast<GID_Type>(i));
+            size_t c = v.size(); if (spg_opt.neighbor_limit > 0) c = std::min(c, static_cast<size_t>(spg_opt.neighbor_limit));
             for (size_t j = 0; j < c; ++j) if (v.data[j] < nn) ind[v.data[j]].fetch_add(1, std::memory_order_relaxed);
         }
         g_indeg.resize(nn); for (size_t i = 0; i < nn; ++i) g_indeg[i] = ind[i].load();
     }
     g_vec_bytes = vecs.vector_bytes();
-    if (ssg_graph) {
-        g_ssg_meta_bytes = ssg_graph->meta_data_size();
-        g_ssg_record_bytes = sizeof(GL_Type) + static_cast<size_t>(ssg_graph->max_degree()) * sizeof(GID_Type);
+    if (spg_graph) {
+        g_spg_meta_bytes = spg_graph->meta_data_size();
+        g_spg_record_bytes = sizeof(GL_Type) + static_cast<size_t>(spg_graph->max_degree()) * sizeof(GID_Type);
     }
     // Timing window: starters + all queries. Every sidecar/layout load above (SQ, co-located file, permutation, entry) stays outside it,
-    // like any index load; before 10-16 the SQ/colo loads sat inside the window and inflated KSG's wall time.
+    // like any index load; before 10-16 the SQ/colo loads sat inside the window and inflated SUG's wall time.
     const auto t_start = std::chrono::high_resolution_clock::now();
     const auto starters = g_has_entry ? std::vector<std::vector<GID_Type>>(queries.size()) : build_starters(p, queries, sl, nv);
     const auto t_starters = std::chrono::high_resolution_clock::now();
-    std::atomic<uint64_t> tot_cm{0}, tot_ksg{0}, tot_ssg{0}, tot_ssg_pages{0}, tot_ksg_vec{0}, tot_ssg_vec{0}, tot_skip{0}, tot_cs{0}, tot_ce{0}, tot_cf{0}, tot_ch{0}, tot_vec{0}, tot_vec_pages{0}, tot_rerank{0};
+    std::atomic<uint64_t> tot_cm{0}, tot_sug{0}, tot_spg{0}, tot_spg_pages{0}, tot_sug_vec{0}, tot_spg_vec{0}, tot_skip{0}, tot_cs{0}, tot_ce{0}, tot_cf{0}, tot_ch{0}, tot_vec{0}, tot_vec_pages{0}, tot_rerank{0};
     const bool rerank_by_id = p.rerank_read_order == "id" || (p.rerank_read_order == "candidate" && p.exact_read_order_id);
 
     struct ThreadState {
         std::vector<Neighbor> starters, c1, c2;
-        VisitedSet visited_ksg, visited_ssg;
-        FoundTrace tr_ksg, tr_ssg;
+        VisitedSet visited_sug, visited_spg;
+        FoundTrace tr_sug, tr_spg;
     };
     const int threads = omp_get_max_threads();
     std::vector<ThreadState> ts(static_cast<size_t>(threads));
-    for (auto& s : ts) { s.visited_ksg.reserve(nv); s.visited_ssg.reserve(nv); }
+    for (auto& s : ts) { s.visited_sug.reserve(nv); s.visited_spg.reserve(nv); }
 
     std::mutex dump_mu; std::vector<char> dump_buf, origin_buf;
     std::vector<std::vector<Neighbor>> results(nq);
     std::vector<double> latency_us(nq, 0.0);
-    double sum_ksg_us = 0, sum_ssg_us = 0, sum_r1 = 0, sum_r2 = 0;
+    double sum_sug_us = 0, sum_spg_us = 0, sum_r1 = 0, sum_r2 = 0;
 
-    #pragma omp parallel for schedule(dynamic) reduction(+ : sum_ksg_us, sum_ssg_us, sum_r1, sum_r2)
+    #pragma omp parallel for schedule(dynamic) reduction(+ : sum_sug_us, sum_spg_us, sum_r1, sum_r2)
     for (int qi = 0; qi < static_cast<int>(nq); ++qi) {
         ThreadState& s = ts[static_cast<size_t>(omp_get_thread_num())];
-        s.visited_ksg.clear();
-        s.visited_ssg.clear();
+        s.visited_sug.clear();
+        s.visited_spg.clear();
         const auto& q = queries[qi];
         const auto t0 = std::chrono::high_resolution_clock::now();
         if (g_adc) g_adc->prepare(q.data());
@@ -1417,7 +1417,7 @@ int run(const Params& p) {
         t_colo_exact.clear();
         t_colo_kind.clear();
         if (g_dump_origin) { t_colo_orig.clear(); t_orig.clear(); }
-        if (g_trace) { s.tr_ksg.begin(gt[qi], 100); s.tr_ssg.begin(gt[qi], 100); }
+        if (g_trace) { s.tr_sug.begin(gt[qi], 100); s.tr_spg.begin(gt[qi], 100); }
         if (g_has_entry) {
             thread_local std::vector<GID_Type> st_ids;
             g_entry.starters(q.data(), static_cast<size_t>(sl), st_ids);
@@ -1430,14 +1430,14 @@ int run(const Params& p) {
             s.c1.assign(s.starters.begin(), s.starters.end());
             std::sort(s.c1.begin(), s.c1.end());
             if (g_dense && p.rerank_k > 0) rerank_exact(q, vecs, p.rerank_k, rerank_by_id, s.c1);
-        } else if (p.mode == "ssg_only") {
+        } else if (p.mode == "spg_only") {
             s.c1.assign(s.starters.begin(), s.starters.end());
-            graph_search(q, vecs, *ssg_graph, L2, beam, s.c1, s.visited_ssg, ssg_opt, g_trace ? &s.tr_ssg : nullptr);
+            graph_search(q, vecs, *spg_graph, L2, beam, s.c1, s.visited_spg, spg_opt, g_trace ? &s.tr_spg : nullptr);
             if (g_dense && p.rerank_k > 0) rerank_exact(q, vecs, p.rerank_k, rerank_by_id, s.c1);
         } else {
             s.c1.assign(s.starters.begin(), s.starters.end());
-            graph_search(q, vecs, *ksg_graph, L1, beam, s.c1, s.visited_ksg, ksg_opt, g_trace ? &s.tr_ksg : nullptr);
-            if (p.mode == "ksg_only") {
+            graph_search(q, vecs, *sug_graph, L1, beam, s.c1, s.visited_sug, sug_opt, g_trace ? &s.tr_sug : nullptr);
+            if (p.mode == "sug_only") {
                 if (g_dense && p.rerank_k > 0) rerank_exact(q, vecs, p.rerank_k, rerank_by_id, s.c1);
             }
         }
@@ -1446,8 +1446,8 @@ int run(const Params& p) {
             sum_r1 += recall_at_k(s.c1, gt[qi], K);
             const size_t hand = std::min(s.c1.size(), static_cast<size_t>(L2));
             s.c2.assign(s.c1.begin(), s.c1.begin() + static_cast<long>(hand));
-            if (g_colo && g_sq_only) graph_search_colo_sq(q, *g_colo, L2, beam, s.c2, s.visited_ssg, ssg_opt);
-            else graph_search(q, vecs, *ssg_graph, L2, beam, s.c2, s.visited_ssg, ssg_opt, g_trace ? &s.tr_ssg : nullptr);
+            if (g_colo && g_sq_only) graph_search_colo_sq(q, *g_colo, L2, beam, s.c2, s.visited_spg, spg_opt);
+            else graph_search(q, vecs, *spg_graph, L2, beam, s.c2, s.visited_spg, spg_opt, g_trace ? &s.tr_spg : nullptr);
             if (!g_perm_n2o.empty()) for (auto& e : t_colo_exact) e.id = g_perm_n2o[e.id];   // back to original ids
             if (!p.dump_expanded.empty() && g_colo) {
                 std::lock_guard<std::mutex> lk(dump_mu);
@@ -1475,19 +1475,19 @@ int run(const Params& p) {
             final_list = &s.c2;
         }
         const auto t2 = std::chrono::high_resolution_clock::now();
-        sum_ksg_us += std::chrono::duration<double, std::micro>(t1 - t0).count();
-        sum_ssg_us += std::chrono::duration<double, std::micro>(t2 - t1).count();
+        sum_sug_us += std::chrono::duration<double, std::micro>(t1 - t0).count();
+        sum_spg_us += std::chrono::duration<double, std::micro>(t2 - t1).count();
         latency_us[qi] = std::chrono::duration<double, std::micro>(t2 - t0).count();
         const float r = recall_at_k(*final_list, gt[qi], K);
         sum_r2 += r;
         if (g_trace) {
-            const FoundTrace &a = s.tr_ksg, &b = s.tr_ssg;
+            const FoundTrace &a = s.tr_sug, &b = s.tr_spg;
             for (size_t i = 0; i < a.gt.size(); ++i)
                 for (int sel = 0; sel < 2; ++sel) {
                     if (sel == 1 && a.rk[i] >= 10) continue;
                     g_tr_total[sel]++;
                     for (int t = 0; t < kNTH; ++t) {
-                        if (a.at[i] >= 0 && a.at[i] <= kTH[t]) g_tr_ksg_cum[sel][t]++;
+                        if (a.at[i] >= 0 && a.at[i] <= kTH[t]) g_tr_sug_cum[sel][t]++;
                         if (a.at[i] >= 0 || (b.at[i] >= 0 && b.at[i] <= kTH[t])) g_tr_all_cum[sel][t]++;
                     }
                 }
@@ -1499,14 +1499,14 @@ int run(const Params& p) {
                     g_tr_cls_indeg[cls][ib]++;
                     g_tr_cls_rank[cls][a.rk[i] < 10 ? 0 : a.rk[i] < 50 ? 1 : 2]++;
                 }
-            g_tr_ksg_exp += a.nexp; g_tr_ssg_exp += b.nexp; g_tr_q++;
+            g_tr_sug_exp += a.nexp; g_tr_spg_exp += b.nexp; g_tr_q++;
         }
         results[qi].assign(final_list->begin(), final_list->begin() + std::min<size_t>(K, final_list->size()));
         if (g_io_stats) {
             const IoStats& st = io_tracker().q;
-            tot_ksg += st.ksg_expand; tot_ssg += st.ssg_expand; tot_ssg_pages += st.ssg_pages;
+            tot_sug += st.sug_expand; tot_spg += st.spg_expand; tot_spg_pages += st.spg_pages;
             tot_ch += t_colo_stats.cache_hits; tot_cm += t_colo_stats.mem_expand; tot_cs += t_colo_stats.sectors; tot_ce += t_colo_stats.expand; tot_cf += t_colo_stats.free_expand; t_colo_stats = ColoStats{};
-            tot_vec += st.vec_reads; tot_ksg_vec += st.ksg_vec; tot_ssg_vec += st.ssg_vec; tot_skip += st.rerank_skipped; tot_vec_pages += st.vec_pages; tot_rerank += st.rerank_reads;
+            tot_vec += st.vec_reads; tot_sug_vec += st.sug_vec; tot_spg_vec += st.spg_vec; tot_skip += st.rerank_skipped; tot_vec_pages += st.vec_pages; tot_rerank += st.rerank_reads;
         }
     }
     const auto t_end = std::chrono::high_resolution_clock::now();
@@ -1514,7 +1514,7 @@ int run(const Params& p) {
     const double sec = std::chrono::duration_cast<std::chrono::milliseconds>(t_end - t_start).count() / 1000.0;
     const double starter_ms = std::chrono::duration<double, std::milli>(t_starters - t_start).count();
     const double mean_lat = std::accumulate(latency_us.begin(), latency_us.end(), 0.0) / nq;
-    if (!p.latency_dump.empty()) {   // per-query wall time t0..t2 (starters + KSG + SSG), measured under the concurrent load
+    if (!p.latency_dump.empty()) {   // per-query wall time t0..t2 (starters + SUG + SPG), measured under the concurrent load
         std::ofstream lf(p.latency_dump, std::ios::binary);
         for (double v : latency_us) { const float f = static_cast<float>(v); lf.write(reinterpret_cast<const char*>(&f), sizeof(f)); }
     }
@@ -1522,40 +1522,40 @@ int run(const Params& p) {
     auto pct = [&](double x) { return latency_us[static_cast<size_t>(x * (nq - 1))]; };
     g_logger->info("search starters in {:.2f} ms", starter_ms);
     g_logger->info("query latency mean:{:.2f}us,p50:{:.2f}us,p95:{:.2f}us,p99:{:.2f}us", mean_lat, pct(0.50), pct(0.95), pct(0.99));
-    // Log line format kept for bench/baselines/remote_scripts/ksg_log_to_csv.py.
+    // Log line format kept for bench/baselines/remote_scripts/sug_log_to_csv.py.
     const double r1 = p.mode == "two_layer" ? sum_r1 / nq : sum_r2 / nq;
     g_logger->info("search {} queries,average mem graph recall:{},average mem graph time:{}us,average disk graph recall:{},average disk graph time:{}us",
-                   nq, r1, (sum_ksg_us + starter_ms * 1000.0) / nq, sum_r2 / nq, sum_ssg_us / nq);
+                   nq, r1, (sum_sug_us + starter_ms * 1000.0) / nq, sum_r2 / nq, sum_spg_us / nq);
     if (p.mode != "two_layer") g_logger->info("average recall:{}", sum_r2 / nq);
     g_logger->info("Graph search completed in {:.2f} seconds.QPS : {:.2f} queries/s", sec, nq / sec);
-    if (p.mem_graph_ssd && ksg_graph) g_logger->info("ksg_ssd per query: list_reads={:.1f}, ksg_pages={:.1f}", ksg_graph->ssd_reads() / double(nq), ksg_graph->ssd_pages_read() / double(nq));
+    if (p.mem_graph_ssd && sug_graph) g_logger->info("sug_ssd per query: list_reads={:.1f}, sug_pages={:.1f}", sug_graph->ssd_reads() / double(nq), sug_graph->ssd_pages_read() / double(nq));
     if (g_io_stats) {
         auto per = [&](const std::atomic<uint64_t>& v) { return static_cast<double>(v.load()) / nq; };
-        g_logger->info("io_stats per query: ksg_expand={:.1f}, ssg_expand={:.1f}, ssg_pages={:.1f}, vec_reads={:.1f}, "
+        g_logger->info("io_stats per query: sug_expand={:.1f}, spg_expand={:.1f}, spg_pages={:.1f}, vec_reads={:.1f}, "
                        "rerank_reads={:.1f}, vec_pages={:.1f}, ssd_pages_total={:.1f}",
-                       per(tot_ksg), per(tot_ssg), per(tot_ssg_pages), per(tot_vec), per(tot_rerank), per(tot_vec_pages),
-                       per(tot_ssg_pages) + per(tot_vec_pages));
+                       per(tot_sug), per(tot_spg), per(tot_spg_pages), per(tot_vec), per(tot_rerank), per(tot_vec_pages),
+                       per(tot_spg_pages) + per(tot_vec_pages));
         if (g_colo && g_sq_only) g_logger->info("colo_sq per query: sectors_read={:.1f}, expansions={:.1f}, free_expansions={:.1f}, sector_cache_hits={:.1f}, mem_expansions={:.1f}", per(tot_cs), per(tot_ce), per(tot_cf), per(tot_ch), per(tot_cm));
-        g_logger->info("io_stats refine reads by layer: ksg_graph={:.1f}, ssg_graph={:.1f} ; rerank reads skipped (already exact)={:.1f}", per(tot_ksg_vec), per(tot_ssg_vec), per(tot_skip));
+        g_logger->info("io_stats refine reads by layer: sug_graph={:.1f}, spg_graph={:.1f} ; rerank reads skipped (already exact)={:.1f}", per(tot_sug_vec), per(tot_spg_vec), per(tot_skip));
     }
     if (g_trace && g_tr_q.load() > 0) {
         const char* nm[2] = {"top100", "top10"};
-        g_logger->info("trace_found mean expansions per query: ksg_graph={:.1f}, ssg_graph={:.1f}",
-                       double(g_tr_ksg_exp.load()) / g_tr_q.load(), double(g_tr_ssg_exp.load()) / g_tr_q.load());
+        g_logger->info("trace_found mean expansions per query: sug_graph={:.1f}, spg_graph={:.1f}",
+                       double(g_tr_sug_exp.load()) / g_tr_q.load(), double(g_tr_spg_exp.load()) / g_tr_q.load());
         for (int sel = 0; sel < 2; ++sel) {
             std::string a, b;
             for (int t = 0; t < kNTH; ++t) {
-                a += fmt::format(" e{}:{:.3f}", kTH[t], double(g_tr_ksg_cum[sel][t].load()) / std::max<uint64_t>(1, g_tr_total[sel].load()));
+                a += fmt::format(" e{}:{:.3f}", kTH[t], double(g_tr_sug_cum[sel][t].load()) / std::max<uint64_t>(1, g_tr_total[sel].load()));
                 b += fmt::format(" e{}:{:.3f}", kTH[t], double(g_tr_all_cum[sel][t].load()) / std::max<uint64_t>(1, g_tr_total[sel].load()));
             }
-            g_logger->info("trace_found {} ksg_cum(by KSG expansions):{}", nm[sel], a);
-            g_logger->info("trace_found {} ksg_graph+ssg_graph(by SSG expansions):{}", nm[sel], b);
+            g_logger->info("trace_found {} sug_cum(by SUG expansions):{}", nm[sel], a);
+            g_logger->info("trace_found {} sug_graph+spg_graph(by SPG expansions):{}", nm[sel], b);
         }
     }
     if (g_trace && !g_indeg.empty()) {
-        const char* cn[5] = {"KSG phase", "SSG<=10", "SSG<=50", "SSG<=200", "later/never"};
+        const char* cn[5] = {"SUG phase", "SPG<=10", "SPG<=50", "SPG<=200", "later/never"};
         std::string hdr = "in-degree bucket lower bounds:"; for (int b = 0; b < kNIB; ++b) hdr += fmt::format(" {}", kIndegEdges[b]);
-        g_logger->info("trace_found discovery class vs SSG in-degree of the true neighbour (share within class). {}", hdr);
+        g_logger->info("trace_found discovery class vs SPG in-degree of the true neighbour (share within class). {}", hdr);
         uint64_t all_ib[kNIB] = {0}, all_total = 0;
         for (int c = 0; c < 5; ++c) for (int b = 0; b < kNIB; ++b) { all_ib[b] += g_tr_cls_indeg[c][b]; all_total += g_tr_cls_indeg[c][b]; }
         for (int c = 0; c < 5; ++c) {
@@ -1586,7 +1586,7 @@ int main(int argc, char** argv) {
     setup_logger(p.log_file);
     try {
         if (p.search_distance == "dense_ivfpq") {
-            g_dense.reset(new ksg::DenseIVFPQReader(p.dense_ivfpq_file));
+            g_dense.reset(new omniann::DenseIVFPQReader(p.dense_ivfpq_file));
             if (!p.pq_index_file.empty()) {
                 struct stat st{};
                 if (stat(p.pq_index_file.c_str(), &st) != 0 ||
@@ -1601,7 +1601,7 @@ int main(int argc, char** argv) {
             }
             if (p.dense_adc) {
                 const auto t0 = std::chrono::steady_clock::now();
-                g_adc.reset(new ksg::DenseADC(*g_dense, std::max(1, omp_get_max_threads())));
+                g_adc.reset(new omniann::DenseADC(*g_dense, std::max(1, omp_get_max_threads())));
                 g_adc->set_gather(p.adc_gather);
                 g_logger->info("Dense ADC tables ready: beta={:.2f} GiB in {:.2f} s", g_adc->beta_bytes() / 1073741824.0,
                                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());

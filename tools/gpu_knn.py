@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# Approximate k-NN graph on one GPU for the KSG input (same method as tools/build_gpu_pq_index.py: faiss IVFPQ, self removed, first k kept),
+# Approximate k-NN graph on one GPU for the SUG input (same method as tools/build_gpu_pq_index.py: faiss IVFPQ, self removed, first k kept),
 # but chunked so 100M-scale bases fit on a 48 GB GPU (that script searches the whole base in one call when RAM is large).
-# Output: [u32 n][u32 k] then n*k u32 ids (build_KSG --ksg_init_file format).
+# Output: [u32 n][u32 k] then n*k u32 ids (build_SUG --sug_init_file format).
 # Usage: gpu_knn.py base.bin uint8|float out.graph [k=5] [nlist=8192] [m=16] [nprobe=32] [train=2000000]
 # KNN_CPU=1 runs the same IVFPQ on the CPU (no GPU needed; slower).
 # KNN_METRIC=ip: neighbours by largest inner product (IVFPQ with METRIC_INNER_PRODUCT); default l2. Self is removed wherever it
